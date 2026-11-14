@@ -1,0 +1,226 @@
+## ไดอะแกรมความสัมพันธ์ของ code ใน Phase 1
+
+ผมวาดเป็นแผนภาพข้อความ (ASCII) เพื่อให้ดูในเทอร์มินัลหรือ VS Code ได้เลย
+
+---
+
+### 1. ภาพรวมความสัมพันธ์ระหว่างไฟล์
+
+```text
+                      ┌─────────────────────┐
+                      │        .env         │  API key, provider, ชื่อโมเดล
+                      └──────────┬──────────┘
+                                 │ load_dotenv()
+                                 ▼
+                      ┌─────────────────────┐
+                      │    providers.py     │  ศูนย์กลาง: สร้าง LLM / Embedding
+                      └──────────┬──────────┘
+        ┌──────────────┬─────────┴──────┬────────────────────┐
+        ▼              ▼                ▼                    ▼
+   ┌─────────┐  ┌───────────────┐  ┌────────────┐  ┌─────────────────────┐
+   │ app.py  │  │chat_memory_   │  │ rag_app.py │  │complete_agent_app.py│
+   │ (แชท)   │  │app.py (Memory)│  │   (RAG)    │  │   (RAG + Memory)    │
+   └─────────┘  └───────────────┘  └─────┬──────┘  └──────────┬──────────┘
+                                         └──────────┬─────────┘
+                                                    ▼
+                                         ┌─────────────────────┐
+                                         │    rag_utils.py     │
+                                         └──────────┬──────────┘
+                                                    │ อ่านไฟล์
+                                                    ▼
+                                         ┌─────────────────────┐
+                                         │    knowledge.txt    │
+                                         └─────────────────────┘
+```
+
+| สคริปต์ | ใช้ `providers.py` | ใช้ `rag_utils.py` | ใช้ Memory |
+|---|---|---|---|
+| `app.py` | ใช่ (LLM) | ไม่ | ไม่ |
+| `chat_memory_app.py` | ใช่ (LLM) | ไม่ | ใช่ |
+| `rag_app.py` | ใช่ (LLM + Embedding) | ใช่ | ไม่ |
+| `complete_agent_app.py` | ใช่ (LLM + Embedding) | ใช่ | ใช่ |
+
+---
+
+### 2. โครงสร้างภายใน `providers.py`
+
+```text
+providers.py
+│
+├── [A] ตัวช่วยอ่าน config
+│     ├── get_env(name, default, required)  ──► อ่านค่าจาก .env
+│     └── env_bool(name, default)           ──► แปลงค่าเป็น True/False
+│
+├── [B] ชั้นเรียก HTTP ของ Matcha
+│     └── _post_json(url, key, payload, ...) ──► POST + retry + raise_for_status
+│               ▲                      ▲
+│               │                      │
+├── [C] ChatMatcha              MatchaEmbeddings
+│     └── _generate()            ├── embed_documents()  (แบ่ง batch ละ 32)
+│         ──► /chat/completions   ├── embed_query()
+│                                └──► /embeddings
+│
+├── [D] Factory (เลือก provider)
+│     ├── get_llm(provider)
+│     │     ├── "groq"   ──► ChatGroq
+│     │     ├── "gemini" ──► ChatGoogleGenerativeAI
+│     │     └── "matcha" ──► ChatMatcha
+│     │
+│     └── get_embeddings(provider)
+│           ├── "huggingface" ──► HuggingFaceEmbeddings (รันบนเครื่อง)
+│           ├── "gemini"      ──► GoogleGenerativeAIEmbeddings
+│           └── "matcha"      ──► MatchaEmbeddings
+│
+└── [E] add_provider_args(parser)  ──► เพิ่ม --llm / --embedding ให้ argparse
+```
+
+`get_llm()` และ `get_embeddings()` เรียก `get_env()` เพื่ออ่าน key และชื่อโมเดล ส่วน `ChatMatcha` กับ `MatchaEmbeddings` เรียก `_post_json()` เพื่อส่ง request จริง
+
+---
+
+### 3. ลำดับความสำคัญของการเลือก provider
+
+```text
+  --llm gemini  (command line)        ◄── สูงสุด
+        │ ถ้าไม่ระบุ
+        ▼
+  LLM_PROVIDER=... (ใน .env)
+        │ ถ้าไม่มี
+        ▼
+  "groq" (ค่า default ในโค้ด)         ◄── ต่ำสุด
+```
+
+`--embedding` ทำงานแบบเดียวกัน แต่ใช้ `EMBEDDING_PROVIDER` และค่า default คือ `huggingface`
+
+---
+
+### 4. ขั้นตอนทำงานของแต่ละสคริปต์
+
+#### 4.1 `app.py` (แชทพื้นฐาน)
+
+```text
+argparse ──► get_llm() ──► llm
+                            │
+ ChatPromptTemplate ──► prompt
+                            │
+        chain = prompt | llm | StrOutputParser
+                            │
+        chain.invoke({"topic": ...}) ──► พิมพ์คำตอบ
+```
+
+#### 4.2 `chat_memory_app.py` (Memory)
+
+```text
+user input
+    │
+    ▼
+RunnableWithMessageHistory
+    │  1. get_session_history(session_id) ──► store[session_id]
+    │  2. ใส่ประวัติลงช่อง {history} (MessagesPlaceholder)
+    ▼
+prompt | llm | StrOutputParser ──► คำตอบ
+    │
+    └─ 3. บันทึกคำถาม + คำตอบลง store[session_id]
+```
+
+#### 4.3 `rag_app.py` (RAG) แบ่งเป็น 2 ช่วง
+
+```text
+┌─ ช่วงเตรียมข้อมูล (ทำครั้งเดียวตอนเริ่มโปรแกรม) ────────────────────┐
+│                                                                      │
+│  knowledge.txt                                                       │
+│      │ TextLoader                                                    │
+│      ▼                                                               │
+│  Document ──► RecursiveCharacterTextSplitter ──► chunks (500/50)     │
+│                                      │                               │
+│        get_embeddings() ──► embedding.embed_documents(chunks)        │
+│                                      ▼                               │
+│                              Chroma (Vector DB) ──► retriever (k=2)  │
+└──────────────────────────────────────────────────────────────────────┘
+
+┌─ ช่วงตอบคำถาม (ทำทุกครั้งที่ถาม) ───────────────────────────────────┐
+│                                                                      │
+│  question ──► retriever ──► chunks ที่ใกล้เคียง 2 ชิ้น                │
+│                                  │ format_docs()                     │
+│                                  ▼                                   │
+│                   prompt {context, question}                         │
+│                                  │                                   │
+│                                  ▼                                   │
+│                       llm ──► StrOutputParser ──► คำตอบ              │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+### 5. `complete_agent_app.py` (RAG + Memory) ลำดับการเรียกใน 1 คำถาม
+
+```text
+ ผู้ใช้            ask()         RunnableWithMessageHistory      rag_chain
+   │                │                     │                         │
+   │── คำถาม ──────►│                     │                         │
+   │                │── invoke(question, session_id) ──►             │
+   │                │                     │                         │
+   │                │                     │─ get_session_history() ─┐
+   │                │                     │◄──── history ───────────┘
+   │                │                     │                         │
+   │                │                     │── {question, history} ─►│
+   │                │                     │                         │
+   │                │                     │       ┌─────────────────┴────────────┐
+   │                │                     │       │ context = format_docs(       │
+   │                │                     │       │   retriever.invoke(question))│
+   │                │                     │       │        │ embed_query()       │
+   │                │                     │       │        ▼                     │
+   │                │                     │       │   Chroma ค้นหา top-2 chunk   │
+   │                │                     │       └─────────────────┬────────────┘
+   │                │                     │                         │
+   │                │                     │       prompt{context, history, question}
+   │                │                     │                         │
+   │                │                     │                      llm (Groq/Gemini/Matcha)
+   │                │                     │                         │
+   │                │                     │◄──────── คำตอบ ─────────┘
+   │                │                     │─ บันทึกคำถาม+คำตอบ ลง store
+   │◄── คำตอบ ──────┴─────────────────────┘
+```
+
+ข้อมูลที่ประกอบกันเป็น prompt ในแต่ละรอบมีที่มาดังนี้
+
+| ส่วนของ prompt | มาจาก |
+|---|---|
+| `{context}` | `retriever` ค้นจาก Chroma แล้วรวมด้วย `format_docs()` |
+| `history` | `get_session_history()` ดึงจาก `store` ตาม `session_id` |
+| `{question}` | ข้อความที่ผู้ใช้พิมพ์ |
+
+---
+
+### 6. เส้นทางเรียก API จริงของแต่ละ provider
+
+```text
+get_llm()
+ ├─ groq   ──► ChatGroq ───────────────────► Groq API
+ ├─ gemini ──► ChatGoogleGenerativeAI ─────► Google Gemini API
+ └─ matcha ──► ChatMatcha._generate()
+                  └──► _post_json() ───────► {base_url}/chat/completions
+
+get_embeddings()
+ ├─ huggingface ──► โมเดลรันบนเครื่อง (ไม่ใช้เน็ตหลังโหลดโมเดลครั้งแรก)
+ ├─ gemini      ──► Google Embedding API
+ └─ matcha      ──► MatchaEmbeddings.embed_documents()
+                        └──► _post_json() ─► {base_url}/embeddings
+```
+
+---
+
+### 7. สรุปหน้าที่ของแต่ละส่วน
+
+| ชั้น | ไฟล์ / ฟังก์ชัน | หน้าที่ |
+|---|---|---|
+| Config | `.env`, `get_env`, `env_bool` | เก็บและอ่านค่าตั้งค่า/key |
+| Provider | `get_llm`, `get_embeddings` | สร้างอ็อบเจกต์ตาม provider ที่เลือก |
+| HTTP | `_post_json` | เรียก Matcha พร้อม retry และจัดการ error |
+| RAG | `build_retriever`, `format_docs` | ทำดัชนีเอกสารและค้นหา |
+| Memory | `get_session_history`, `RunnableWithMessageHistory` | เก็บและดึงประวัติแชทตาม session |
+| Entry point | 4 สคริปต์ | รับ argument ประกอบ chain และรัน |
+
+---
+
+ถ้าต้องการเก็บไดอะแกรมนี้เป็นไฟล์ PDF หรือ Word ไว้ประกอบโปรเจกต์ บอกได้เลยครับ หรือถ้าอยากได้เป็น Mermaid สำหรับแปะใน README บน GitHub ผมแปลงให้ได้เช่นกัน

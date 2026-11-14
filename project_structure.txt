@@ -1,0 +1,12 @@
+ai-agent-phase1/
+├── .env                      # เก็บ API Key (ห้าม commit)
+├── .env.example              # แม่แบบให้คนอื่นคัดลอกไปใช้
+├── .gitignore
+├── requirements.txt
+├── providers.py              # ศูนย์กลาง: โหลดค่า config + สร้าง LLM/Embedding (Groq, Gemini, Matcha)
+├── rag_utils.py              # ฟังก์ชันกลางของ RAG (โหลดไฟล์ ตัดข้อความ สร้าง retriever)
+├── app.py                    # แชทพื้นฐาน
+├── rag_app.py                # RAG
+├── chat_memory_app.py        # Memory
+├── complete_agent_app.py     # RAG + Memory
+└── knowledge.txt

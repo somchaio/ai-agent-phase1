@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Agent Chat</title>
+    <link rel="stylesheet" href="/static/app.css?v=4">
+</head>
+<body>
+  <section id="auth" hidden>
+    <form id="auth-form" class="card">
+      <h1>✦ AI Agent</h1>
+      <div class="tabs">
+        <button type="button" id="tab-login" class="active">เข้าสู่ระบบ</button>
+        <button type="button" id="tab-register">สมัครสมาชิก</button>
+      </div>
+      <input id="username" placeholder="ชื่อผู้ใช้ (A-Z a-z 0-9 _ . -)" autocomplete="username" required>
+      <input id="password" type="password" placeholder="รหัสผ่าน (อย่างน้อย 8 ตัว)" autocomplete="current-password" required>
+      <div id="auth-error" class="error" role="alert"></div>
+      <button type="submit" id="auth-submit" class="primary">เข้าสู่ระบบ</button>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <!-- Sidebar สไตล์ Gemini Enterprise / Open WebUI ตามภาพที่ 1 -->
+    <aside id="sidebar">
+      <div class="sb-brand">
+        <span class="sb-logo sb-text"><strong>AI Agent</strong></span>
+        <button type="button" class="sidebar-toggle sb-collapse-icon" title="ย่อ/ขยายแถบเมนูด้านซ้าย">◧</button>
+      </div>
+
+      <div class="sb-nav-top">
+        <button type="button" id="new-chat" class="sb-nav-item" title="New chat (แชทใหม่)">
+          <span class="sb-ico">✎</span> <span class="sb-text">New chat (แชทใหม่)</span>
+        </button>
+        <button type="button" id="open-kb" class="sb-nav-item" title="Knowledge (คลังเอกสาร)">
+          <span class="sb-ico">📚</span> <span class="sb-text">Knowledge (คลังเอกสาร)</span>
+        </button>
+        <button type="button" id="open-settings" class="sb-nav-item" title="Settings (โมเดล / ผู้ใช้)">
+          <span class="sb-ico">⚙️</span> <span class="sb-text">Settings (ตั้งค่าระบบ)</span>
+        </button>
+      </div>
+
+      <div class="sb-section-head sb-text">Recent ▾</div>
+      <nav id="chat-list" aria-label="ประวัติแชท"></nav>
+
+      <div class="sb-footer">
+        <div class="sb-user-info">
+          <span id="user-avatar" class="avatar-circle">U</span>
+          <span id="who" class="sb-username sb-text"></span>
+        </div>
+        <div class="sb-footer-actions">
+          <button type="button" id="logout" class="sb-icon-btn" title="ออกจากระบบ">⏻</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- หน้าแชทหลัก (เอาปุ่ม ☰ และคำว่า แชทใหม่ ในกรอบสีแดงออกแล้ว) -->
+    <main id="chat-view">
+      <header class="top-bar" id="chat-top-bar">
+        <span id="chat-title"></span>
+      </header>
+      <div id="messages"></div>
+      <form id="composer">
+        <textarea id="input" rows="1" maxlength="2000" placeholder="พิมพ์คำถาม หรือสั่งงาน Agent... (Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่)"></textarea>
+        <button type="submit" id="send" class="primary">ส่ง</button>
+      </form>
+    </main>
+
+
+    <!-- หน้าฐานความรู้ (Knowledge Base) -->
+    <main id="kb-view" hidden>
+      <!-- <header class="top-bar">
+        <button type="button" class="sidebar-toggle" title="แสดง/ซ่อนเมนูด้านซ้าย">☰</button>
+        <span id="kb-title">ฐานความรู้ (Knowledge Base)</span>
+      </header> -->
+
+      <div class="kb-body">
+        <div id="kb-live-banner" class="kb-banner" hidden>
+          <span class="kb-spinner"></span>
+          <span id="kb-live-text">กำลังดำเนินการ...</span>
+        </div>
+
+        <div id="kb-msg" class="error" role="alert"></div>
+
+        <div class="kb-toolbar">
+          <div class="kb-tabs" role="tablist">
+            <button type="button" class="kb-tab active" data-tab="files">
+              ไฟล์ที่อัปโหลด <span id="badge-files" class="kb-badge">0</span>
+            </button>
+            <button type="button" class="kb-tab" data-tab="web">
+              ข้อมูลจากเว็บ (Crawl) <span id="badge-web" class="kb-badge">0</span>
+            </button>
+            <button type="button" class="kb-tab" id="tab-btn-blocked" data-tab="blocked" hidden>
+              PDF รอดาวน์โหลด <span id="badge-blocked" class="kb-badge warn">0</span>
+            </button>
+          </div>
+          <input id="kb-search" type="search" class="kb-search" placeholder="ค้นหาชื่อไฟล์หรือหัวข้อประกาศ...">
+        </div>
+
+        <section id="kb-panel-files" class="kb-panel">
+          <div class="kb-card">
+            <div class="kb-card-title">อัปโหลดเอกสารเข้าฐานความรู้</div>
+            <form id="kb-form" class="kb-upload">
+              <input id="kb-file" type="file" multiple>
+              <button type="submit" id="kb-submit" class="primary">อัปโหลดไฟล์</button>
+            </form>
+            <div id="kb-hint" class="meta"></div>
+          </div>
+
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead>
+                <tr>
+                  <th class="col-name">ชื่อไฟล์</th>
+                  <th class="col-status">สถานะ</th>
+                  <th class="col-chunks">ข้อมูล / ตาราง</th>
+                  <th class="col-owner">ผู้อัปโหลด</th>
+                  <th class="col-date">วันที่</th>
+                  <th class="col-act"></th>
+                </tr>
+              </thead>
+              <tbody id="kb-rows-files"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="kb-panel-web" class="kb-panel" hidden>
+          <div id="kb-crawl-box" class="kb-card" hidden>
+            <div class="kb-card-title">ดึงประกาศจากเว็บไซต์อัตโนมัติ (Crawl 5 หมวดข่าว: /news, council, law, plan, plan_vichit)</div>
+            <div class="kb-upload">
+              <input id="kb-crawl-url" type="url" value="https://www.phuket-vichit.go.th" placeholder="https://www.phuket-vichit.go.th">
+              <button type="button" id="kb-crawl-btn" class="primary">ดึงข้อมูลใหม่</button>
+            </div>
+            <div id="kb-crawl-status" class="meta"></div>
+          </div>
+
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead>
+                <tr>
+                  <th class="col-name">หัวข้อประกาศ / ลิงก์ต้นฉบับ</th>
+                  <th class="col-status">สถานะ</th>
+                  <th class="col-chunks">หมวด / ชิ้นข้อมูล</th>
+                  <th class="col-owner">ผู้ดึงข้อมูล</th>
+                  <th class="col-date">วันที่ดึง</th>
+                  <th class="col-act"></th>
+                </tr>
+              </thead>
+              <tbody id="kb-rows-web"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="kb-panel-blocked" class="kb-panel" hidden>
+          <div class="kb-card">
+            <div class="kb-card-title">ไฟล์แนบ PDF ที่ติดสิทธิ์ robots.txt (ไม่สามารถดึงอัตโนมัติได้)</div>
+            <div class="meta">
+              ไฟล์ด้านล่างนี้อยู่ใต้พาธ <code>/files/</code> ซึ่ง <code>robots.txt</code> ของเว็บไซต์ไม่อนุญาตให้บอทดึงโดยตรง
+              ผู้ดูแลระบบสามารถคลิก <strong>"ดาวน์โหลด PDF"</strong> ลงเครื่อง แล้วนำไปอัปโหลดที่แท็บ <strong>"ไฟล์ที่อัปโหลด"</strong> เพื่อให้ระบบสกัดข้อความด้วย OCR ได้ทันที
+            </div>
+          </div>
+
+          <div class="kb-table-wrap">
+            <table class="kb-table kb-table-blocked">
+              <thead>
+                <tr>
+                  <th class="col-src-page">หน้าประกาศต้นทาง</th>
+                  <th class="col-pdf-file">ไฟล์ปลายทาง</th>
+                  <th class="col-act">ดาวน์โหลด</th>
+                </tr>
+              </thead>
+              <tbody id="kb-rows-blocked"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- หน้าตั้งค่าระบบรวมศูนย์ (Settings: แบ่งเป็น 3 แท็บ คือ Connections, Models & RAG, Users) -->
+    <main id="settings-view" hidden>
+      <!-- <header class="top-bar">
+        <button type="button" class="sidebar-toggle" title="แสดง/ซ่อนเมนูด้านซ้าย">☰</button>
+        <span>⚙️ Settings (ตั้งค่าระบบและผู้ใช้งาน)</span>
+      </header> -->
+
+      <div class="kb-body">
+        <!-- แถบเมนูย่อยในหน้า Settings ตามภาพที่ 2 และ 3 -->
+        <div class="kb-toolbar">
+          <div class="kb-tabs" role="tablist">
+            <button type="button" class="kb-tab st-main-tab active" data-st-tab="connections">
+              🔌 Connections (เชื่อมต่อ API)
+            </button>
+            <button type="button" class="kb-tab st-main-tab" data-st-tab="models">
+              🧠 Models / Embedding / OCR
+            </button>
+            <button type="button" class="kb-tab st-main-tab" data-st-tab="users">
+              👥 Users (ผู้ใช้งาน) <span id="badge-users" class="kb-badge">0</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="st-msg" class="error" role="alert"></div>
+        <div id="st-ok" class="ok-banner" hidden></div>
+
+        <!-- แท็บ Settings ที่ 1: Connections (ตามภาพ Connection.png) -->
+        <section id="st-panel-connections" class="kb-panel">
+          <div class="conn-card">
+            <div class="conn-header">
+              <div>
+                <div class="conn-title">Manage OpenAI &amp; AI Gateway Connections</div>
+                <div class="conn-sub">จัดการ URL และ Bearer API Key ของผู้ให้บริการโมเดล (คลิกปุ่ม ⚙️ เพื่อตั้งค่า URL / API Key)</div>
+              </div>
+            </div>
+            <div id="conn-list" class="conn-list"></div>
+          </div>
+        </section>
+
+        <!-- แท็บ Settings ที่ 2: Models / Embedding / OCR / Tables -->
+        <section id="st-panel-models" class="kb-panel" hidden>
+          <div id="st-rebuild-warn" class="kb-banner warn-banner" hidden>
+            <span>มีการเปลี่ยนค่า Embedding หรือขนาด Chunk กรุณากดปุ่ม <strong>"Rebuild เวกเตอร์ทั้งหมด"</strong> เพื่อสร้างดัชนีค้นหาใหม่</span>
+            <button type="button" id="st-rebuild-btn" class="primary">Rebuild เวกเตอร์ทั้งหมด</button>
+          </div>
+
+          <form id="settings-form" class="st-grid">
+            <div class="kb-card">
+              <div class="st-head-between">
+                <span class="kb-card-title">1. โมเดลภาษา (LLM)</span>
+                <button type="button" id="st-test-llm-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ LLM</button>
+              </div>
+              <div id="st-test-llm-res" class="st-test-res" hidden></div>
+
+              <div class="st-row">
+                <label for="st-llm-provider">ผู้ให้บริการหลัก (Active LLM Provider)</label>
+                <select id="st-llm-provider">
+                  <option value="matcha">matcha — NT AI Gateway (aigateway.ntictsolution.com)</option>
+                  <option value="openrouter">openrouter — OpenRouter.ai (Claude / GPT / DeepSeek / Qwen)</option>
+                  <option value="groq">groq — Groq Cloud</option>
+                  <option value="gemini">gemini — Google Gemini API</option>
+                  <option value="custom">custom — Custom / Ollama API Gateway</option>
+                </select>
+              </div>
+
+              <div class="st-row" data-llm-box="matcha">
+                <label for="st-matcha-model">โมเดล Matcha (เลือกจากรายการสดของ Gateway)</label>
+                <select id="st-matcha-model"></select>
+              </div>
+
+              <div class="st-row" data-llm-box="openrouter" hidden>
+                <label for="st-openrouter-model">โมเดล OpenRouter</label>
+                <input id="st-openrouter-model" list="openrouter-llm-list" type="text" placeholder="เช่น openai/gpt-4o-mini">
+                <datalist id="openrouter-llm-list">
+                  <option value="openai/gpt-4o-mini"></option>
+                  <option value="google/gemini-2.5-flash"></option>
+                  <option value="anthropic/claude-3.7-sonnet"></option>
+                  <option value="deepseek/deepseek-chat-v3-0324"></option>
+                  <option value="qwen/qwen-2.5-72b-instruct"></option>
+                </datalist>
+              </div>
+
+              <div class="st-row" data-llm-box="groq" hidden>
+                <label for="st-groq-model">โมเดล Groq</label>
+                <input id="st-groq-model" type="text" placeholder="openai/gpt-oss-20b">
+              </div>
+
+              <div class="st-row" data-llm-box="gemini" hidden>
+                <label for="st-gemini-model">โมเดล Gemini</label>
+                <input id="st-gemini-model" type="text" placeholder="gemini-2.5-flash">
+              </div>
+
+              <div class="st-row" data-llm-box="custom" hidden>
+                <label for="st-custom-url">Base URL ของ Custom API Gateway</label>
+                <input id="st-custom-url" type="url" placeholder="http://localhost:11434/v1">
+              </div>
+              <div class="st-row" data-llm-box="custom" hidden>
+                <label for="st-custom-model">ชื่อโมเดลบน Custom Gateway</label>
+                <input id="st-custom-model" type="text" placeholder="เช่น qwen2.5:14b">
+              </div>
+
+              <div class="st-row">
+                <label for="st-temperature">Temperature (0.0 - 1.0)</label>
+                <input id="st-temperature" type="number" step="0.05" min="0" max="1">
+              </div>
+            </div>
+
+            <div class="kb-card">
+              <div class="st-head-between">
+                <span class="kb-card-title">2. Embedding &amp; การแบ่งชิ้นข้อความ (Chunking)</span>
+                <div class="st-btn-group">
+                  <button type="button" id="st-test-emb-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ Embedding</button>
+                  <button type="button" id="st-preset-btn" class="btn-secondary">ใช้ค่าแนะนำ (500 / 50 / 5)</button>
+                </div>
+              </div>
+              <div id="st-test-emb-res" class="st-test-res" hidden></div>
+
+              <div class="st-row">
+                <label for="st-emb-provider">Embedding Provider</label>
+                <select id="st-emb-provider">
+                  <option value="huggingface">huggingface — Local Multilingual MiniLM</option>
+                  <option value="matcha">matcha — NT AI Gateway</option>
+                  <option value="openrouter">openrouter — OpenRouter Embeddings</option>
+                  <option value="gemini">gemini — Google Gemini Embeddings</option>
+                  <option value="custom">custom — Custom Gateway Embeddings</option>
+                </select>
+              </div>
+
+              <div class="st-row" data-emb-box="huggingface">
+                <label for="st-hf-emb">โมเดล Embedding (HuggingFace Local)</label>
+                <input id="st-hf-emb" type="text">
+              </div>
+
+              <div class="st-row" data-emb-box="matcha" hidden>
+                <label for="st-matcha-emb">โมเดล Embedding (Matcha)</label>
+                <select id="st-matcha-emb"></select>
+              </div>
+
+              <div class="st-row" data-emb-box="openrouter" hidden>
+                <label for="st-openrouter-emb">โมเดล Embedding (OpenRouter)</label>
+                <input id="st-openrouter-emb" type="text">
+              </div>
+
+              <div class="st-row" data-emb-box="gemini" hidden>
+                <label for="st-gemini-emb">โมเดล Embedding (Gemini)</label>
+                <input id="st-gemini-emb" type="text">
+              </div>
+
+              <div class="st-row" data-emb-box="custom" hidden>
+                <label for="st-custom-emb">โมเดล Embedding (Custom Gateway)</label>
+                <input id="st-custom-emb" type="text">
+              </div>
+
+              <div class="st-row-3">
+                <div>
+                  <label for="st-chunk-size">Chunk Size (ตัวอักษร)</label>
+                  <input id="st-chunk-size" type="number" min="100" max="4000" required>
+                </div>
+                <div>
+                  <label for="st-chunk-overlap">Overlap (ต้อง &lt; Size)</label>
+                  <input id="st-chunk-overlap" type="number" min="0" max="2000" required>
+                </div>
+                <div>
+                  <label for="st-top-k">Top-K ที่ดึง</label>
+                  <input id="st-top-k" type="number" min="1" max="20" required>
+                </div>
+              </div>
+              <div class="st-row">
+                <label for="st-max-dist">เกณฑ์กรองระยะห่าง (KB_MAX_DISTANCE: แนะนำ 0.67)</label>
+                <input id="st-max-dist" type="number" step="0.01" min="0.05" max="2.0" required>
+              </div>
+            </div>
+
+            <div class="kb-card">
+              <div class="st-head-between">
+                <span class="kb-card-title">3. การอ่านเอกสารสแกน (OCR) &amp; ขอบเขตเว็บไซต์</span>
+                <button type="button" id="st-test-ocr-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ OCR</button>
+              </div>
+              <div id="st-test-ocr-res" class="st-test-res" hidden></div>
+
+              <div class="st-row">
+                <label for="st-ocr-provider">วิธีอ่านหน้า PDF สแกน (OCR Engine ที่ใช้งานอยู่)</label>
+                <select id="st-ocr-provider">
+                  <option value="tesseract">Tesseract OCR ในเครื่อง (tha+eng)</option>
+                  <option value="vision">Vision LLM ผ่าน Matcha (แนะนำ: ict-vllm/typhoon-ocr-1-5)</option>
+                </select>
+              </div>
+              <div class="st-row" data-ocr-box="vision" hidden>
+                <label for="st-ocr-model">โมเดล Vision OCR (Matcha)</label>
+                <select id="st-ocr-model"></select>
+              </div>
+              <div class="st-row">
+                <label for="st-search-domains">จำกัดโดเมนเวลาค้นเว็บ (คั่นด้วยจุลภาค, เว้นว่าง = ค้นได้ทุกเว็บ)</label>
+                <input id="st-search-domains" type="text" placeholder="เช่น go.th, or.th, phuket-vichit.go.th">
+              </div>
+              <div class="st-row">
+                <label for="st-crawl-domains">โดเมนที่อนุญาตให้ Crawler ดึงประกาศ (คั่นด้วยจุลภาค)</label>
+                <input id="st-crawl-domains" type="text" placeholder="www.phuket-vichit.go.th">
+              </div>
+
+              <div class="st-probe-box">
+                <label for="st-probe-url">ตรวจสอบเว็บไซต์เพิ่มเติม (อ่านและบันทึกไฟล์ robots.txt + ตรวจลิงก์ PDF)</label>
+                <div class="kb-upload">
+                  <input id="st-probe-url" type="url" value="https://www.phuket-vichit.go.th/news" placeholder="https://example.go.th/news">
+                  <button type="button" id="st-probe-btn" class="btn-secondary">🔍 ตรวจสอบโดเมน</button>
+                </div>
+                <div id="st-probe-res" class="st-probe-res" hidden></div>
+              </div>
+            </div>
+
+            <div class="st-actions">
+              <button type="submit" id="st-save-btn" class="primary">บันทึกการตั้งค่า</button>
+              <button type="button" id="st-force-rebuild" class="btn-secondary">สั่ง Rebuild เวกเตอร์ทั้งหมด</button>
+            </div>
+          </form>
+
+          <div class="kb-card">
+            <div class="kb-card-title">4. กำหนดคอลัมน์ข้อความบรรยายของตาราง (Excel / CSV)</div>
+            <div id="st-tables-list" class="st-tables-list"></div>
+          </div>
+        </section>
+
+        <!-- แท็บ Settings ที่ 3: Users Management (ตามภาพ Users.png) -->
+        <section id="st-panel-users" class="kb-panel" hidden>
+          <div class="users-toolbar">
+            <div class="users-overview-title">Overview <span id="users-count-num" class="users-count">0</span></div>
+            <div class="users-actions-right">
+              <input id="users-search" type="search" class="kb-search" placeholder="🔍 Search user...">
+              <button type="button" id="btn-add-user" class="primary">+ Add User</button>
+            </div>
+          </div>
+
+          <div class="kb-table-wrap">
+            <table class="kb-table users-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Role</th>
+                  <th>Email</th>
+                  <th>Last Active</th>
+                  <th>Created at</th>
+                  <th class="col-act"></th>
+                </tr>
+              </thead>
+              <tbody id="users-rows"></tbody>
+            </table>
+          </div>
+          <div class="meta">ⓘ คลิกที่ป้าย Role (Admin / User) เพื่อสลับสิทธิ์อย่างรวดเร็ว หรือกดปุ่ม ✎ เพื่อแก้ไขข้อมูลและรหัสผ่าน</div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal ป๊อปอัปที่ 1: Edit Connection (ตามภาพ Connection.png) -->
+  <div id="modal-conn" class="modal-backdrop" hidden>
+    <form id="form-conn" class="modal-dialog">
+      <div class="modal-head">
+        <span id="modal-conn-title">Edit Connection</span>
+        <button type="button" id="close-conn-modal" class="modal-close">✕</button>
+      </div>
+      <input type="hidden" id="conn-id">
+      <div class="modal-row-between">
+        <span>Connection Type</span>
+        <strong>External</strong>
+      </div>
+      <div class="st-row">
+        <label for="conn-url">URL</label>
+        <input id="conn-url" type="url" placeholder="https://aigateway.ntictsolution.com/v1">
+      </div>
+      <div class="st-row">
+        <label for="conn-key">Auth (Bearer Token / API Key)</label>
+        <div class="pw-wrap">
+          <input id="conn-key" type="password" placeholder="เว้นว่างไว้หากใช้คีย์เดิมในระบบ">
+          <button type="button" id="toggle-conn-key" class="pw-eye" title="แสดง/ซ่อน API Key">👁</button>
+        </div>
+      </div>
+      <div class="modal-row-between">
+        <span>API Type</span>
+        <span id="conn-api-type" class="meta">Chat Completions</span>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="cancel-conn-btn" class="btn-secondary">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal ป๊อปอัปที่ 2: Edit / Add User (ตามภาพ Users.png) -->
+  <div id="modal-user" class="modal-backdrop" hidden>
+    <form id="form-user" class="modal-dialog">
+      <div class="modal-head">
+        <span id="modal-user-title">Edit User</span>
+        <button type="button" id="close-user-modal" class="modal-close">✕</button>
+      </div>
+      <input type="hidden" id="edit-user-id">
+
+      <div id="edit-user-header" class="user-modal-profile">
+        <div id="edit-user-avatar" class="avatar-circle lg">N</div>
+        <div>
+          <div id="edit-user-name-display" class="user-modal-name"></div>
+          <div id="edit-user-created-display" class="meta"></div>
+        </div>
+      </div>
+
+      <div class="st-row">
+        <label for="edit-user-role">Role</label>
+        <select id="edit-user-role">
+          <option value="user">User</option>
+          <option value="admin">Admin</option>
+        </select>
+      </div>
+      <div class="st-row">
+        <label for="edit-user-username">Name (Username)</label>
+        <input id="edit-user-username" type="text" required pattern="[A-Za-z0-9_.\-]{3,32}">
+      </div>
+      <div class="st-row">
+        <label for="edit-user-email">Email</label>
+        <input id="edit-user-email" type="email" placeholder="user@example.com">
+      </div>
+      <div class="st-row">
+        <label for="edit-user-password">New Password</label>
+        <div class="pw-wrap">
+          <input id="edit-user-password" type="password" placeholder="Enter New Password (อย่างน้อย 8 ตัว)">
+          <button type="button" id="toggle-user-pw" class="pw-eye" title="แสดง/ซ่อนรหัสผ่าน">👁</button>
+        </div>
+      </div>
+
+      <div class="modal-foot-between">
+        <button type="button" id="btn-signout-devices" class="btn-link-danger">Sign out all devices</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </div>
+  <script src="/static/app.js?v=6"></script>
+</body>
+</html>

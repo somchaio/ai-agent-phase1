@@ -1,0 +1,625 @@
+## โครงสร้างโปรเจกต์ใหม่
+
+```text
+ai-agent-phase1/
+├── .env                      # เก็บ API Key (ห้าม commit)
+├── .env.example              # แม่แบบให้คนอื่นคัดลอกไปใช้
+├── .gitignore
+├── requirements.txt
+├── providers.py              # ศูนย์กลาง: โหลดค่า config + สร้าง LLM/Embedding (Groq, Gemini, Matcha)
+├── rag_utils.py              # ฟังก์ชันกลางของ RAG (โหลดไฟล์ ตัดข้อความ สร้าง retriever)
+├── app.py                    # แชทพื้นฐาน
+├── rag_app.py                # RAG
+├── chat_memory_app.py        # Memory
+├── complete_agent_app.py     # RAG + Memory
+└── knowledge.txt
+```
+
+ผมแยกส่วนที่ซ้ำกันออกมาไว้ใน `providers.py` กับ `rag_utils.py` เพื่อให้แต่ละสคริปต์สั้นลง และเพิ่ม provider ใหม่ได้ที่เดียว
+
+---
+
+## 1. ติดตั้งไลบรารีเพิ่ม
+
+```bash
+pip install python-dotenv requests langchain-google-genai
+```
+
+หรือสร้าง `requirements.txt` ไว้ใช้ภายหลัง (เฟส Docker จะใช้):
+
+```text
+langchain
+langchain-core
+langchain-community
+langchain-groq
+langchain-google-genai
+langchain-huggingface
+langchain-text-splitters
+chromadb
+python-dotenv
+requests
+```
+
+---
+
+## 2. ไฟล์ตั้งค่า API Key
+
+### `.env.example` (แม่แบบ ไม่มี key จริง)
+
+```env
+# ---- เลือก provider เริ่มต้น (override ได้ด้วย --llm / --embedding) ----
+LLM_PROVIDER=groq              # groq | gemini | matcha
+EMBEDDING_PROVIDER=huggingface # huggingface | gemini | matcha
+TEMPERATURE=0.1
+
+# ---- Groq ----
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-20b
+
+# ---- Gemini ----
+GOOGLE_API_KEY=
+GEMINI_MODEL=gemini-2.5-flash
+GEMINI_EMBEDDING_MODEL=models/gemini-embedding-001
+
+# ---- Matcha (NT AI Gateway) ----
+MATCHA_API_KEY=
+MATCHA_BASE_URL=https://aigateway.ntictsolution.com/v1
+MATCHA_MODEL=gpt-4o
+MATCHA_EMBEDDING_MODEL=Qwen3-Embedding-4B
+MATCHA_TIMEOUT=30
+MATCHA_VERIFY_SSL=true         # ตั้งเป็น false เฉพาะเมื่อ gateway ใช้ใบรับรองภายใน
+
+# ---- HuggingFace (รันบนเครื่อง ไม่ต้องใช้ key) ----
+HF_EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+```
+
+สร้างไฟล์จริงแล้วใส่ key ของคุณ:
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+### `.gitignore`
+
+```text
+.env
+venv/
+__pycache__/
+chroma_db/
+```
+
+---
+
+## 3. `providers.py` (หัวใจของระบบ)
+
+```python
+"""providers.py - โหลดค่า config จาก .env และสร้าง LLM / Embedding ตาม provider ที่เลือก"""
+import os
+import time
+import argparse
+
+import requests
+from dotenv import load_dotenv
+from langchain_core.embeddings import Embeddings
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+load_dotenv()  # อ่านไฟล์ .env เข้า environment variable
+
+LLM_PROVIDERS = ["groq", "gemini", "matcha"]
+EMBEDDING_PROVIDERS = ["huggingface", "gemini", "matcha"]
+
+
+# ---------------------------------------------------------------
+# ส่วนที่ 1: ตัวช่วยอ่านค่า config
+# ---------------------------------------------------------------
+def get_env(name: str, default: str | None = None, required: bool = False) -> str | None:
+    value = os.getenv(name, default)
+    if required and not value:
+        raise RuntimeError(f"ไม่พบ {name} ในไฟล์ .env (หรือ environment variable) กรุณาตั้งค่าก่อนใช้งาน")
+    return value
+
+
+def env_bool(name: str, default: bool = True) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
+
+
+# ---------------------------------------------------------------
+# ส่วนที่ 2: ตัวเรียก Matcha API (ประยุกต์จาก matcha_api.txt)
+#   - Authorization: Bearer + timeout + raise_for_status + try/except
+#   - เพิ่ม retry เมื่อเจอ 429/5xx/timeout และแสดงข้อความ error จากเซิร์ฟเวอร์
+# ---------------------------------------------------------------
+RETRY_STATUS = (429, 500, 502, 503, 504)
+
+
+def _post_json(url: str, api_key: str, payload: dict, timeout: int, verify: bool, max_retries: int = 3) -> dict:
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    if not verify:
+        import urllib3
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+    last_error: Exception | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout, verify=verify)
+            if resp.status_code in RETRY_STATUS and attempt < max_retries:
+                time.sleep(2 ** attempt)
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        except requests.exceptions.RequestException as e:
+            last_error = e
+            retryable = isinstance(e, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+            if retryable and attempt < max_retries:
+                time.sleep(2 ** attempt)
+                continue
+            break
+
+    detail = ""
+    response = getattr(last_error, "response", None)
+    if response is not None:
+        detail = f" | {response.text[:300]}"
+    raise RuntimeError(f"เรียก Matcha API ไม่สำเร็จ: {last_error}{detail}") from last_error
+
+
+_ROLE_MAP = {"human": "user", "ai": "assistant", "system": "system"}
+
+
+class ChatMatcha(BaseChatModel):
+    """Chat model ที่เรียก {base_url}/chat/completions ของ Matcha (ใช้งานใน LangChain Chain ได้)"""
+    api_key: str
+    model: str = "gpt-4o"
+    base_url: str = "https://aigateway.ntictsolution.com/v1"
+    temperature: float = 0.1
+    max_tokens: int = 1024
+    timeout: int = 30
+    verify_ssl: bool = True
+
+    @property
+    def _llm_type(self) -> str:
+        return "matcha"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": _ROLE_MAP.get(m.type, "user"),
+                 "content": m.content if isinstance(m.content, str) else str(m.content)}
+                for m in messages
+            ],
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+        }
+        if stop:
+            payload["stop"] = stop
+        data = _post_json(f"{self.base_url}/chat/completions", self.api_key, payload,
+                          self.timeout, self.verify_ssl)
+        text = data["choices"][0]["message"]["content"]
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
+
+
+class MatchaEmbeddings(Embeddings):
+    """Embedding ที่เรียก {base_url}/embeddings ของ Matcha (ส่งเป็น batch)"""
+
+    def __init__(self, api_key: str, model: str, base_url: str,
+                 timeout: int = 30, verify_ssl: bool = True, batch_size: int = 32):
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url
+        self.timeout = timeout
+        self.verify_ssl = verify_ssl
+        self.batch_size = batch_size
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        results: list[list[float]] = []
+        for i in range(0, len(texts), self.batch_size):
+            batch = texts[i:i + self.batch_size]
+            payload = {"model": self.model, "input": batch, "encoding_format": "float"}
+            data = _post_json(f"{self.base_url}/embeddings", self.api_key, payload,
+                              self.timeout, self.verify_ssl)
+            items = sorted(data["data"], key=lambda d: d.get("index", 0))
+            results.extend(item["embedding"] for item in items)
+        return results
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+# ---------------------------------------------------------------
+# ส่วนที่ 3: Factory สร้าง LLM / Embedding ตาม provider
+# ---------------------------------------------------------------
+def get_llm(provider: str | None = None, temperature: float | None = None):
+    provider = (provider or get_env("LLM_PROVIDER", "groq")).lower()
+    temperature = temperature if temperature is not None else float(get_env("TEMPERATURE", "0.1"))
+
+    if provider == "groq":
+        from langchain_groq import ChatGroq
+        return ChatGroq(
+            model=get_env("GROQ_MODEL", "openai/gpt-oss-20b"),
+            api_key=get_env("GROQ_API_KEY", required=True),
+            temperature=temperature,
+        )
+
+    if provider == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+        return ChatGoogleGenerativeAI(
+            model=get_env("GEMINI_MODEL", "gemini-2.5-flash"),
+            google_api_key=get_env("GOOGLE_API_KEY", required=True),
+            temperature=temperature,
+        )
+
+    if provider == "matcha":
+        return ChatMatcha(
+            api_key=get_env("MATCHA_API_KEY", required=True),
+            model=get_env("MATCHA_MODEL", "gpt-4o"),
+            base_url=get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1"),
+            temperature=temperature,
+            timeout=int(get_env("MATCHA_TIMEOUT", "30")),
+            verify_ssl=env_bool("MATCHA_VERIFY_SSL", True),
+        )
+
+    raise ValueError(f"ไม่รู้จัก LLM provider: {provider} (เลือกได้: {', '.join(LLM_PROVIDERS)})")
+
+
+def get_embeddings(provider: str | None = None):
+    provider = (provider or get_env("EMBEDDING_PROVIDER", "huggingface")).lower()
+
+    if provider == "huggingface":
+        from langchain_huggingface import HuggingFaceEmbeddings
+        return HuggingFaceEmbeddings(
+            model_name=get_env("HF_EMBEDDING_MODEL",
+                               "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+        )
+
+    if provider == "gemini":
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+        return GoogleGenerativeAIEmbeddings(
+            model=get_env("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001"),
+            google_api_key=get_env("GOOGLE_API_KEY", required=True),
+        )
+
+    if provider == "matcha":
+        return MatchaEmbeddings(
+            api_key=get_env("MATCHA_API_KEY", required=True),
+            model=get_env("MATCHA_EMBEDDING_MODEL", "Qwen3-Embedding-4B"),
+            base_url=get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1"),
+            timeout=int(get_env("MATCHA_TIMEOUT", "30")),
+            verify_ssl=env_bool("MATCHA_VERIFY_SSL", True),
+        )
+
+    raise ValueError(f"ไม่รู้จัก Embedding provider: {provider} (เลือกได้: {', '.join(EMBEDDING_PROVIDERS)})")
+
+
+# ---------------------------------------------------------------
+# ส่วนที่ 4: ตัวช่วยสำหรับรับ argument จาก command line
+# ---------------------------------------------------------------
+def add_provider_args(parser: argparse.ArgumentParser, with_embedding: bool = False) -> None:
+    parser.add_argument("--llm", choices=LLM_PROVIDERS, default=None,
+                        help="LLM provider (ค่าเริ่มต้นอ่านจาก LLM_PROVIDER ใน .env)")
+    if with_embedding:
+        parser.add_argument("--embedding", choices=EMBEDDING_PROVIDERS, default=None,
+                            help="Embedding provider (ค่าเริ่มต้นอ่านจาก EMBEDDING_PROVIDER ใน .env)")
+```
+
+---
+
+## 4. `rag_utils.py`
+
+```python
+"""rag_utils.py - ฟังก์ชันกลางสำหรับระบบ RAG"""
+import os
+
+from langchain_community.document_loaders import TextLoader
+from langchain_community.vectorstores import Chroma
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+
+def build_retriever(file_path: str, embeddings, chunk_size: int = 500,
+                    chunk_overlap: int = 50, k: int = 2):
+    """โหลดไฟล์ -> ตัดข้อความ -> แปลงเป็นเวกเตอร์เก็บใน Chroma -> คืน retriever"""
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"ไม่พบไฟล์เอกสาร: {file_path}")
+
+    docs = TextLoader(file_path, encoding="utf-8").load()
+    splits = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size, chunk_overlap=chunk_overlap
+    ).split_documents(docs)
+
+    vectorstore = Chroma.from_documents(documents=splits, embedding=embeddings)
+    return vectorstore.as_retriever(search_kwargs={"k": k})
+
+
+def format_docs(docs) -> str:
+    return "\n\n".join(doc.page_content for doc in docs)
+```
+
+---
+
+## 5. สคริปต์ทั้ง 4 ไฟล์
+
+### `app.py` (แชทพื้นฐาน)
+
+```python
+import argparse
+
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+
+from providers import add_provider_args, get_llm
+
+parser = argparse.ArgumentParser(description="แชทพื้นฐานกับ LLM")
+add_provider_args(parser)
+parser.add_argument("--topic", default="AI Agent คืออะไร", help="หัวข้อที่ต้องการถาม")
+args = parser.parse_args()
+
+print("กำลังเชื่อมต่อกับ LLM...")
+llm = get_llm(args.llm)
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "คุณคือผู้ช่วยที่อธิบายเรื่องยากให้เข้าใจง่าย ตอบเป็นภาษาไทย"),
+    ("human", "ช่วยอธิบายเรื่อง: {topic}"),
+])
+chain = prompt | llm | StrOutputParser()
+
+print(f"กำลังถาม AI เกี่ยวกับ: {args.topic}\n")
+print("--- ผลลัพธ์จาก AI ---")
+print(chain.invoke({"topic": args.topic}))
+```
+
+### `rag_app.py` (RAG)
+
+```python
+import argparse
+
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough
+
+from providers import add_provider_args, get_embeddings, get_llm
+from rag_utils import build_retriever, format_docs
+
+parser = argparse.ArgumentParser(description="ถาม-ตอบจากเอกสารด้วย RAG")
+add_provider_args(parser, with_embedding=True)
+parser.add_argument("--file", default="knowledge.txt", help="ไฟล์เอกสารความรู้")
+parser.add_argument("--question", default="นโยบายการลาพักร้อนของบริษัทเป็นอย่างไร?")
+args = parser.parse_args()
+
+print("1. กำลังเตรียม Embedding และสร้าง Vector Database...")
+retriever = build_retriever(args.file, get_embeddings(args.embedding))
+
+print("2. กำลังตั้งค่า LLM และ Prompt...")
+llm = get_llm(args.llm)
+
+prompt = ChatPromptTemplate.from_template(
+    """คุณคือผู้ช่วยอัจฉริยะ ตอบคำถามโดยอ้างอิงจากข้อมูลที่กำหนดให้เท่านั้น
+หากไม่ทราบคำตอบจากข้อมูลที่มี ให้ตอบว่า "ฉันไม่พบข้อมูลดังกล่าวในเอกสารครับ"
+
+ข้อมูลอ้างอิง:
+{context}
+
+คำถาม: {question}
+คำตอบ:"""
+)
+
+rag_chain = (
+    {"context": retriever | format_docs, "question": RunnablePassthrough()}
+    | prompt | llm | StrOutputParser()
+)
+
+print(f"\nคำถาม: {args.question}")
+print("\n--- ผลลัพธ์จาก AI ---")
+print(rag_chain.invoke(args.question))
+```
+
+### `chat_memory_app.py` (Memory)
+
+```python
+import argparse
+
+from langchain_community.chat_message_histories import ChatMessageHistory
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables.history import RunnableWithMessageHistory
+
+from providers import add_provider_args, get_llm
+
+parser = argparse.ArgumentParser(description="แชทที่จดจำบทสนทนา")
+add_provider_args(parser)
+parser.add_argument("--interactive", action="store_true", help="โหมดพิมพ์คุยเอง (พิมพ์ exit เพื่อออก)")
+args = parser.parse_args()
+
+llm = get_llm(args.llm)
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "คุณคือผู้ช่วยอัจฉริยะที่ตอบคำถามอย่างเป็นกันเองและสุภาพ"),
+    MessagesPlaceholder(variable_name="history"),
+    ("human", "{question}"),
+])
+chain = prompt | llm | StrOutputParser()
+
+store: dict[str, ChatMessageHistory] = {}
+
+
+def get_session_history(session_id: str) -> ChatMessageHistory:
+    if session_id not in store:
+        store[session_id] = ChatMessageHistory()
+    return store[session_id]
+
+
+conversational_chain = RunnableWithMessageHistory(
+    chain, get_session_history,
+    input_messages_key="question", history_messages_key="history",
+)
+config = {"configurable": {"session_id": "user_session_001"}}
+
+
+def ask(question: str) -> None:
+    print(f"User: {question}")
+    print(f"AI: {conversational_chain.invoke({'question': question}, config=config)}\n")
+
+
+if args.interactive:
+    print("--- โหมดสนทนา (พิมพ์ exit เพื่อออก) ---")
+    while True:
+        q = input("คุณ: ").strip()
+        if q.lower() in ("exit", "quit", ""):
+            break
+        print(f"AI: {conversational_chain.invoke({'question': q}, config=config)}\n")
+else:
+    print("--- เริ่มจำลองการสนทนาต่อเนื่อง ---")
+    ask("สวัสดีครับ ผมชื่อสมชายนะ จำไว้ด้วยล่ะ")
+    ask("ผมชื่ออะไรนะ ลองทายซิ")
+```
+
+### `complete_agent_app.py` (RAG + Memory)
+
+```python
+import argparse
+
+from langchain_community.chat_message_histories import ChatMessageHistory
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables.history import RunnableWithMessageHistory
+
+from providers import add_provider_args, get_embeddings, get_llm
+from rag_utils import build_retriever, format_docs
+
+parser = argparse.ArgumentParser(description="AI Agent: RAG + Memory")
+add_provider_args(parser, with_embedding=True)
+parser.add_argument("--file", default="knowledge.txt", help="ไฟล์เอกสารความรู้")
+parser.add_argument("--interactive", action="store_true", help="โหมดพิมพ์คุยเอง (พิมพ์ exit เพื่อออก)")
+args = parser.parse_args()
+
+print("1. กำลังเตรียมระบบ RAG...")
+retriever = build_retriever(args.file, get_embeddings(args.embedding))
+
+print("2. กำลังตั้งค่า LLM และ Prompt...")
+llm = get_llm(args.llm)
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", """คุณคือ AI Agent อัจฉริยะของบริษัท
+- คำถามเกี่ยวกับบริษัท ให้ตอบจากข้อมูลอ้างอิงเท่านั้น หากไม่มีข้อมูลให้ตอบว่า "ฉันไม่พบข้อมูลดังกล่าวในเอกสารครับ"
+- ข้อมูลที่ผู้ใช้เคยบอกในบทสนทนา (เช่น ชื่อ) ให้ใช้ประวัติการสนทนาตอบได้
+
+ข้อมูลอ้างอิงจากเอกสาร:
+{context}"""),
+    MessagesPlaceholder(variable_name="history"),
+    ("human", "{question}"),
+])
+
+# ดึงเอกสารด้วยข้อความคำถามล้วน ๆ (แก้ปัญหา dict ถูกส่งเข้า retriever)
+rag_chain = (
+    {
+        "context": lambda x: format_docs(retriever.invoke(x["question"])),
+        "question": lambda x: x["question"],
+        "history": lambda x: x["history"],
+    }
+    | prompt | llm | StrOutputParser()
+)
+
+store: dict[str, ChatMessageHistory] = {}
+
+
+def get_session_history(session_id: str) -> ChatMessageHistory:
+    if session_id not in store:
+        store[session_id] = ChatMessageHistory()
+    return store[session_id]
+
+
+agent = RunnableWithMessageHistory(
+    rag_chain, get_session_history,
+    input_messages_key="question", history_messages_key="history",
+)
+config = {"configurable": {"session_id": "agent_session_001"}}
+
+
+def ask(question: str) -> None:
+    print(f"User: {question}")
+    print(f"AI: {agent.invoke({'question': question}, config=config)}\n")
+
+
+if args.interactive:
+    print("\n--- โหมดสนทนา (พิมพ์ exit เพื่อออก) ---")
+    while True:
+        q = input("คุณ: ").strip()
+        if q.lower() in ("exit", "quit", ""):
+            break
+        print(f"AI: {agent.invoke({'question': q}, config=config)}\n")
+else:
+    print("\n--- เริ่มทดสอบ AI Agent (RAG + Memory) ---")
+    ask("สวัสดีครับ ผมชื่อสมชายนะ")
+    ask("นโยบายการลาพักร้อนของบริษัทเป็นอย่างไร?")
+    ask("เมื่อกี้ผมบอกว่าชื่ออะไรนะ แล้วผมมีสิทธิ์ลาพักร้อนกี่วัน?")
+```
+
+---
+
+## 6. วิธีรัน
+
+```bash
+# ใช้ค่าเริ่มต้นจาก .env
+python3 complete_agent_app.py
+
+# เลือก provider ผ่าน command line
+python3 app.py --llm gemini --topic "RAG คืออะไร"
+python3 rag_app.py --llm matcha --embedding matcha
+python3 chat_memory_app.py --llm groq --interactive
+python3 complete_agent_app.py --llm gemini --embedding huggingface --interactive
+```
+
+---
+
+## 7. อธิบายการทำงาน
+
+### `providers.py`
+| ส่วน | ทำอะไร |
+|---|---|
+| `load_dotenv()` | อ่าน `.env` เข้าเป็น environment variable ทำให้ key ไม่อยู่ในโค้ดอีก |
+| `get_env(..., required=True)` | ถ้าลืมใส่ key จะแจ้ง error ภาษาไทยที่ชัดเจน แทนที่จะพังกลางทาง |
+| `_post_json` | ตัวเรียก Matcha API ที่ประยุกต์จาก `matcha_api.txt` (รายละเอียดด้านล่าง) |
+| `ChatMatcha` | ห่อ endpoint `/chat/completions` ให้เป็น LangChain Chat Model ใช้กับ `prompt \| llm` ได้เหมือน Groq และ Gemini |
+| `MatchaEmbeddings` | ห่อ endpoint `/embeddings` (โมเดล `Qwen3-Embedding-4B`) ให้ Chroma ใช้ได้ |
+| `get_llm()` / `get_embeddings()` | Factory เลือก provider จาก argument หรือค่าใน `.env` ส่วนไลบรารีของแต่ละเจ้าจะ import เมื่อเลือกใช้เท่านั้น |
+| `add_provider_args()` | เพิ่ม option `--llm` และ `--embedding` ให้ทุกสคริปต์ |
+
+### ส่วนที่ประยุกต์จาก `matcha_api.txt`
+- **Header แบบ `Authorization: Bearer`** และ payload ตามรูปแบบเดิม (`model`, `messages`, `temperature`, `max_tokens`)
+- **`timeout=30`** กันโปรแกรมค้างเมื่อ gateway ไม่ตอบ (ปรับได้ที่ `MATCHA_TIMEOUT`)
+- **`raise_for_status()` + `try/except RequestException`** แล้วแปลงเป็น error ที่อ่านง่าย พร้อมข้อความจากเซิร์ฟเวอร์
+- **Embeddings แบบ list ผ่าน `input`** โดยแบ่งส่งทีละ 32 ข้อความ (batch) เพื่อให้เอกสารยาว ๆ ไม่เกินขนาด request
+- **ส่วนที่เพิ่มเอง:** retry พร้อม backoff เมื่อเจอ 429/5xx/timeout และเรียง embedding ตาม `index` ให้ลำดับตรงกับข้อความต้นทาง
+
+### เรื่อง `verify=False`
+ในไฟล์ตัวอย่างปิดการตรวจ SSL ไว้ ซึ่งเสี่ยงต่อการถูกดักข้อมูล และ API key อยู่ใน header ที่ส่งไปด้วย ผมจึงตั้งค่าเริ่มต้นเป็น `true` แล้วให้ปิดได้ผ่าน `MATCHA_VERIFY_SSL=false` เฉพาะกรณีที่ gateway ใช้ใบรับรองภายในองค์กรจริง ๆ
+
+### `rag_utils.py`
+- `build_retriever()` ทำ 3 ขั้นตอนต่อกัน: โหลดไฟล์ `.txt`, ตัดเป็นชิ้น (500 ตัวอักษร ซ้อนกัน 50), แปลงเป็นเวกเตอร์เก็บใน Chroma แล้วคืน retriever ที่ดึงเอกสารที่ใกล้เคียงที่สุด 2 ชิ้น
+- `format_docs()` รวมชิ้นส่วนเอกสารเป็นข้อความเดียวเพื่อใส่ใน prompt
+
+### สคริปต์หลัก
+- **`app.py`:** `prompt | llm | parser` คือ chain พื้นฐานที่สุด
+- **`rag_app.py`:** ดึงเอกสารที่เกี่ยวข้องมาใส่ `{context}` ใน prompt ก่อนส่งให้ LLM ตอบ
+- **`chat_memory_app.py`:** `MessagesPlaceholder` เว้นที่ให้ประวัติแชท และ `RunnableWithMessageHistory` ใช้ `session_id` เก็บ/ดึงประวัติให้อัตโนมัติ
+- **`complete_agent_app.py`:** รวมทั้งสองอย่าง และใช้ `lambda x: ...` ส่งเฉพาะข้อความคำถามเข้า retriever (แก้บั๊ก dict ที่เจอก่อนหน้า)
+
+---
+
+## 8. สิ่งที่ปรับเพิ่มจากเดิม
+1. **Embedding ภาษาไทย:** เปลี่ยนค่าเริ่มต้น HuggingFace เป็น `paraphrase-multilingual-MiniLM-L12-v2` เพราะ `all-MiniLM-L6-v2` เดิมเน้นภาษาอังกฤษ ครั้งแรกจะโหลดโมเดลประมาณ 470 MB ถ้าอยากใช้ตัวเดิม ให้แก้ `HF_EMBEDDING_MODEL` ใน `.env`
+2. **System prompt ของ Agent:** แก้ให้ไม่ขัดแย้งกันเอง ของเดิมสั่งให้ตอบจากเอกสารเท่านั้น แต่ก็ถามชื่อผู้ใช้จากประวัติแชท
+3. **Option สลับ provider** ผ่าน command line โดยไม่ต้องแก้โค้ด
+
+---
+
+## 9. ข้อควรระวัง
+- **ชื่อโมเดลของ Gemini เปลี่ยนบ่อย** ถ้าเจอ error model not found ให้แก้ `GEMINI_MODEL` หรือ `GEMINI_EMBEDDING_MODEL` ใน `.env` ได้เลย
+- **อย่าสลับ embedding ระหว่าง index กับ query** ตอนนี้ Chroma เก็บในหน่วยความจำและสร้างใหม่ทุกครั้งที่รันจึงไม่มีปัญหา แต่ถ้าวันหลังเก็บลงดิสก์ ต้องใช้ embedding ตัวเดียวกันตลอด
+- **API key ที่เคยใส่ในโค้ดหรือแปะในแชท** ควรสร้างใหม่ (rotate) แล้วใส่ใน `.env` แทน
+- **เฟส Docker:** `.env` นี้ใช้ต่อกับ `docker run --env-file .env` หรือ `env_file:` ใน docker-compose ได้เลย โดยไม่ต้อง build key ลงใน image
+
+ลองรันแล้วแจ้งผลได้เลยครับ ถ้า provider ไหนมี error ส่ง traceback มาได้ ผมช่วยไล่แก้ต่อให้

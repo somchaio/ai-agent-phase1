@@ -1,0 +1,20 @@
+services:
+  ai-agent:
+    build: .
+    container_name: ai-agent-phase1
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - APP_DB=/app/data/app.sqlite
+      - CHECKPOINT_DB=/app/data/memory.sqlite
+      - TABLES_DB=/app/data/tables.sqlite
+      - UPLOAD_DIR=/app/data/uploads
+      - KB_CHROMA_DIR=/app/data/chroma_kb
+      - TRUST_PROXY=true
+      # เปลี่ยนเป็น true เมื่ออยู่หลัง HTTPS Reverse Proxy
+      - COOKIE_SECURE=false
+    volumes:
+      - ./data:/app/data

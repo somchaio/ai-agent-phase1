@@ -1,0 +1,190 @@
+== robots.txt 200
+User-agent: *
+Disallow: /
+Allow: /$
+Allow: /index.html$
+Allow: /index.php$
+Allow: /event.php$
+Allow: /intro$
+Allow: /frontpage$
+Allow: /activity$
+Allow: /activity_boss$
+Allow: /activity_travel$
+Allow: /vdo$
+Allow: /vdo_news$
+Allow: /video$
+Allow: /video$
+Allow: /content
+Allow: /news
+Allow: /gallery
+Allow: /authority
+Allow: /health
+Allow: /poll
+Allow: /faq
+Allow: /travel
+Allow: /hotel
+Allow: /food
+Allow: /shop
+Allow: /tradition
+Allow: /otop
+Allow: /success
+Allow: /awards
+Allow: /ita
+Allow: /lpa
+Allow: /faq
+Allow: /form
+Allow: /strategy
+Allow: /announce
+Allow: /citizen_guide
+Allow: /travel_guide
+Allow: /onestopservice
+Allow: /inform
+Allow: /summary_inform
+Allow: /ebook
+Allow: /eservice
+Allow: /tel_office
+Allow: /contactus
+Allow: /webboard
+Allow: /product
+
+User-agent: facebookexternalhit/1.1
+Allow: /image/ratio/
+Allow: /files/
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ChatGPT-User
+Disallow: /
+
+User-agent: OAI-SearchBot
+Disallow: /
+
+
+== https://www.phuket-vichit.go.th/frontpage
+status: 200 | final: https://www.phuket-vichit.go.th/frontpage | type: text/html; charset=UTF-8
+html chars: 350922 | <script>: 83
+text chars: 19483
+--- ตัวอย่างข้อความ ---
+Open Large Modal
+×
+ข่าวสาร
+กิจกรรม
+ชวนเที่ยว
+ก
+ก
+ก
+ปรับขนาด
+ตัวอักษร
+Burmese
+Chinese
+English
+Filipino
+Indonesia
+Japanese
+Khmer
+Korean
+Laotian
+Melayu
+Thai
+Vietnamese
+Arabic
+เข้าสู่ระบบ
+สำหรับเจ้าหน้าที่ดูแลเว็บไซต์
+เข้าสู่ระบบ
+เทศบาลตำบลวิชิต
+อำเภอเมือง จังหวัดภูเก็ต
+ลงทะเบียน/เข้าสู่ระบบ
+หน้าหลัก
+ข้อมูลเทศบาล
+ข้อมูลพื้นฐาน
+ประวัติความเป็นมา
+วิสัยทัศน์/พันธกิจ
+ตราสัญลักษณ์
+คำแถลงนโยบาย
+อำนาจหน้าที่
+ยุทธศาสตร์/แผนงาน
+แผนการดำเนินงาน
+แผนยุทธศาสตร์การพัฒนาเทศบาลตำบลวิชิต
+แผนบริหารจัดการความเสี่ยง
+รายงานผลการปฏิบัติงาน
+รายงานติดตามและประเมินผลแผนพัฒนาเทศบาล
+แผนอัตรากำลัง
+เทศบัญญัติงบประมาณรายจ่ายปร
+links: 364 (โดเมนเดียวกัน 271) | ไฟล์แนบ: 0
+  link: http://www.phuket-vichit.go.th/gallery/detail/49395
+  link: https://www.phuket-vichit.go.th/
+  link: https://www.phuket-vichit.go.th/activity
+  link: https://www.phuket-vichit.go.th/activityboss
+  link: https://www.phuket-vichit.go.th/activityin
+  link: https://www.phuket-vichit.go.th/behind/js/jquery/css/hot-sneaks/jquery-ui.custom.min.css
+  link: https://www.phuket-vichit.go.th/citizen_guide
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1340
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1417
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1475
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1528
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1539
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1545
+  link: https://www.phuket-vichit.go.th/citizen_guide/detail/1673
+SPA hints: -
+
+== https://www.phuket-vichit.go.th/news
+status: 200 | final: https://www.phuket-vichit.go.th/news | type: text/html; charset=UTF-8
+html chars: 127997 | <script>: 54
+text chars: 7168
+--- ตัวอย่างข้อความ ---
+Open Large Modal
+×
+เข้าสู่ระบบเพื่อติดตามการแจ้งเหตุ
+ชื่อผู้ใช้
+รหัสผ่าน
+forgotpassword?
+login
+เข้าสู่ระบบเพื่อค้นหาและดูรายงานสรุป
+เรื่องร้องเรียนร้องทุกข์
+(สำหรับเจ้าหน้าที่เท่านั้น)
+ชื่อผู้ใช้
+รหัสผ่าน
+login
+อีเมล์ :
+รหัสผ่าน :
+ตรวจสอบ
+ปิด
+ลืมรหัสผ่าน
+เข้าสู่ระบบ
+สำหรับเจ้าหน้าที่ดูแลเว็บไซต์
+เข้าสู่ระบบ
+หน้าหลัก
+ข้อมูลเทศบาล
+ข้อมูลพื้นฐาน
+ประวัติความเป็นมา
+วิสัยทัศน์/พันธกิจ
+ตราสัญลักษณ์
+คำแถลงนโยบาย
+อำนาจหน้าที่
+ยุทธศาสตร์/แผนงาน
+แผนการดำเนินงาน
+แผนยุทธศาสตร์การพัฒนาเทศบาลตำบลวิชิต
+แผนบริหารจัดการความเสี่ยง
+รายงานผลการปฏิบัติงาน
+รายงานติดตามและประเมินผลแผนพัฒนาเทศบาล
+แผนอัตรากำลัง
+เทศบัญญ
+links: 159 (โดเมนเดียวกัน 144) | ไฟล์แนบ: 0
+  link: https://www.phuket-vichit.go.th/
+  link: https://www.phuket-vichit.go.th/activity
+  link: https://www.phuket-vichit.go.th/activityboss
+  link: https://www.phuket-vichit.go.th/activityin
+  link: https://www.phuket-vichit.go.th/behind/js/jquery/css/hot-sneaks/jquery-ui.custom.min.css
+  link: https://www.phuket-vichit.go.th/citizen_guide
+  link: https://www.phuket-vichit.go.th/complain/forgotpassword
+  link: https://www.phuket-vichit.go.th/complain_comment
+  link: https://www.phuket-vichit.go.th/complain_corrupt
+  link: https://www.phuket-vichit.go.th/complain_mail
+  link: https://www.phuket-vichit.go.th/contactus
+  link: https://www.phuket-vichit.go.th/contactus/location
+  link: https://www.phuket-vichit.go.th/content/board/1
+  link: https://www.phuket-vichit.go.th/content/board/2
+  link: https://www.phuket-vichit.go.th/content/board/5
+SPA hints: -

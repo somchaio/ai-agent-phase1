@@ -1,0 +1,82 @@
+== <title>: ประกาศเทศบาลตำบลวิชิต เรื่อง รายงานผลการดำเนินการจัดซื้อจัดจ้าง เทศบาลตำบลวิชิต สรุปผลการดำเนินการจัดซื้อจัดจ้างในรอบเดือน ณ วันที่ 31 ตุลาคม 2569 (กองสาธารณสุขและสิ่งแวดล้อม)
+
+== 1. ข้อความเฉพาะหน้าข่าว: 18 บรรทัด, 1246 ตัวอักษร
+ประกาศเทศบาลตำบลวิชิต เรื่อง รายงานผลการดำเนินการจัดซื้อจัดจ้าง เทศบาลตำบลวิชิต สรุปผลการดำเนินการจัดซื้อจัดจ้างในรอบเดือน ณ วันที่ 31 ตุลาคม 2569 (กองสาธารณสุขและสิ่งแวดล้อม)
+4 พฤศจิกายน 2569
+Tweet
+img20261104_09314672.pdf
+[ขนาดไฟล์ : 250.22 KB.]
+(ดาวน์โหลด : 11)
+ข่าวจัดซื้อจัดจ้าง อื่นๆ
+10 พ.ย. 69
+ประกาศเทศบาลตำบลวิชิต เรื่อง รายงานผลการดำเนินการจัดซื้อจัดจ้าง เทศบาลตำบลวิชิต สรุปผลการดำเนินการจัดซื้อจัดจ้างในรอบเดือน ณ วันที่ 31 ตุลาคม 2569 (กองการศึกษา)
+9 พ.ย. 69
+ประกาศเทศบาลตำบลวิชิต เรื่อง รายงานผลการดำเนินการจัดซื้อจัดจ้าง เทศบาลตำบลวิชิต สรุปผลการดำเนินการจัดซื้อจัดจ้างในรอบเดือน ณ วันที่ 31 ตุลาคม 2569 (กองสวัสดิการสังคม) (ดู :3)
+10 พ.ย. 69
+ประกาศราคากลาง โครงการก่อสร้างปรับปรุงคูระบายน้ำ ค.ส.ล. มีฝาปิด บริเวณหมู่บ้านเจ้าฟ้า ซอย 10 และซอย 11 หมู่ที่ 2 ตำบลวิชิต อำเภอเมือง จังหวัดภูเก็ต โดยวิธีประกวดราคาอิเล็กทรอนิกส์ (e-bidding) (ดู :17)
+6 พ.ย. 69
+ประกาศเทศบาลตำบลวิชิต เรื่อง รายงานผลการดำเนินการจัดซื้อจัดจ้าง เทศบาลตำบลวิชิต สรุปผลการดำเนินการจัดซื้อจัดจ้างในรอบเดือน ณ วันที่ 31 ตุลาคม 2569 (กองคลัง) (ดู :27)
+5 พ.ย. 69
+ประกาศเทศบาลตำบลวิชิต เรื่อง ประกวดราคาจ้างเหมาบริการรักษาความปลอดภัยอาคารโรงจอดรถเทศบาลตำบลวิชิต บริเวณสวนศรีภูวนาถ ประจำเดือนธันวาคม 2569 – กันยายน 2570 ด้วยวิธีประกวดราคาอิเล็กทรอนิกส์ (e-bidding) (ดู :52)
+ดูทั้งหมด
+
+== 2. favor_precision: 216 ตัวอักษร
+ประกาศเทศบาลตำบลวิชิต เรื่อง รายงานผลการดำเนินการจัดซื้อจัดจ้าง เทศบาลตำบลวิชิต สรุปผลการดำเนินการจัดซื้อจัดจ้างในรอบเดือน ณ วันที่ 31 ตุลาคม 2569 (กองสาธารณสุขและสิ่งแวดล้อม)                        
+4 พฤศจิกายน 2569
+
+== 3. element ที่ครอบเนื้อข่าว (จากในสุดออกไปนอกสุด)
+คำที่ใช้ค้น: ประกาศเทศบาลตำบลวิชิ
+  <title id=None class=None> text=175
+  <head id=None class=None> text=804
+  <html id=None class=None> text=60423
+
+== 4. ไฟล์แนบ
+url: https://www.phuket-vichit.go.th/news/download/?id=283359&file=files/com_networknews/2026-11_b319dfbabe7a243.pdf&name=img20261104_09314672.pdf
+  redirect: 302 -> https://www.phuket-vichit.go.th/files/com_networknews/2026-11_b319dfbabe7a243.pdf
+  final: https://www.phuket-vichit.go.th/files/com_networknews/2026-11_b319dfbabe7a243.pdf | status: 200
+  type: application/pdf | size: 256223
+  disposition: None
+  first bytes: b'%PDF-1.4'
+  ⚠ ปลายทางอยู่ใต้ /files ซึ่ง robots ไม่อนุญาต
+
+== 5. ลิงก์ใน /news ที่ไม่ใช่หน้า detail
+   https://www.phuket-vichit.go.th/eservice_news
+   https://www.phuket-vichit.go.th/networknews
+   https://www.phuket-vichit.go.th/networknews_price
+   https://www.phuket-vichit.go.th/news/?cid=16
+   https://www.phuket-vichit.go.th/news/?cid=2
+   https://www.phuket-vichit.go.th/news/?cid=3
+   https://www.phuket-vichit.go.th/news/?cid=4
+   https://www.phuket-vichit.go.th/news_account
+   https://www.phuket-vichit.go.th/news_approve
+   https://www.phuket-vichit.go.th/news_council/?cid=2
+   https://www.phuket-vichit.go.th/news_council/?cid=3
+   https://www.phuket-vichit.go.th/news_council/?cid=9
+   https://www.phuket-vichit.go.th/news_deposit
+   https://www.phuket-vichit.go.th/news_dev_hr
+   https://www.phuket-vichit.go.th/news_download
+   https://www.phuket-vichit.go.th/news_download2
+   https://www.phuket-vichit.go.th/news_edoc
+   https://www.phuket-vichit.go.th/news_etc
+   https://www.phuket-vichit.go.th/news_follow
+   https://www.phuket-vichit.go.th/news_knowledge
+   https://www.phuket-vichit.go.th/news_law
+   https://www.phuket-vichit.go.th/news_law/?cid=11
+   https://www.phuket-vichit.go.th/news_mission
+   https://www.phuket-vichit.go.th/news_money
+   https://www.phuket-vichit.go.th/news_municipal
+   https://www.phuket-vichit.go.th/news_notice
+   https://www.phuket-vichit.go.th/news_plan
+   https://www.phuket-vichit.go.th/news_plan_vichit
+   https://www.phuket-vichit.go.th/news_poll
+   https://www.phuket-vichit.go.th/news_poro
+   https://www.phuket-vichit.go.th/news_power
+   https://www.phuket-vichit.go.th/news_process
+   https://www.phuket-vichit.go.th/news_protect
+   https://www.phuket-vichit.go.th/news_result
+   https://www.phuket-vichit.go.th/news_resultyear
+   https://www.phuket-vichit.go.th/news_risk_vichit
+   https://www.phuket-vichit.go.th/news_tech
+   https://www.phuket-vichit.go.th/news_yearly
+   https://www.phuket-vichit.go.th/sub/style/news-list.css
+   https://www.phuket-vichit.go.th/sub/style/news.css

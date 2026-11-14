@@ -1,0 +1,111 @@
+# ใช้ requests library เพื่อเชื่อมต่อกับ LLM
+import requests
+import json
+
+api_key = 'sk-your-api-key-here'
+api_url = 'https://aigateway.ntictsolution.com/v1/chat/completions'
+
+def chat_with_ai(messages, model='gpt-4o', temperature=0.7, max_tokens=1000):
+    """
+    ส่งข้อความไปยัง LLM Gateway
+
+    Args:
+        messages (list): รายการข้อความในรูปแบบ [{"role": "user", "content": "..."}]
+        model (str): โมเดลที่ต้องการใช้ (เช่น gpt-4o, claude-3-opus)
+        temperature (float): ค่าความสุ่มของคำตอบ (0-1)
+        max_tokens (int): จำนวน token สูงสุด
+
+    Returns:
+        dict: คำตอบจาก API
+    """
+    headers = {
+        'Content-Type': 'application/json',
+        'Authorization': f'Bearer {api_key}'
+    }
+
+    payload = {
+        'model': model,
+        'messages': messages,
+        'temperature': temperature,
+        'max_tokens': max_tokens
+    }
+
+    try:
+        response = requests.post(
+            api_url,
+            headers=headers,
+            json=payload,
+            timeout=30,
+            verify=False  # ปิดการตรวจสอบ SSL สำหรับ internal server
+        )
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.RequestException as e:
+        print(f'เกิดข้อผิดพลาด: {e}')
+        raise
+
+# ตัวอย่างการใช้งานแบบธรรมดา
+if __name__ == '__main__':
+    # ส่งข้อความเดียว
+    result = chat_with_ai([
+        {'role': 'user', 'content': 'สวัสดีครับ!'}
+    ], model='gpt-4o')
+
+    ai_message = result['choices'][0]['message']
+    print(f"AI: {ai_message['content']}")
+    print(f"Tokens ที่ใช้: {result['usage']['total_tokens']}")
+
+    # การสนทนาต่อเนื่อง
+    conversation_history = [
+        {'role': 'user', 'content': 'สวัสดีครับ!'},
+        {'role': 'assistant', 'content': 'สวัสดีครับ! มีอะไรให้ช่วยไหมครับ?'},
+        {'role': 'user', 'content': 'วันนี้อากาศเป็นอย่างไรบ้าง'}
+    ]
+
+    result = chat_with_ai(conversation_history, model='gpt-4o')
+    print(f"คำตอบ: {result['choices'][0]['message']['content']}")
+
+def create_embeddings(texts, model='Qwen3-Embedding-4B'):
+    """
+    สร้าง Embeddings จากข้อความ
+    
+    Args:
+        texts (list): รายการข้อความที่ต้องการแปลงเป็น embeddings
+        model (str): โมเดล embedding ที่ต้องการใช้
+    
+    Returns:
+        dict: Embeddings จาก API
+    """
+    embeddings_url = 'https://aigateway.ntictsolution.com/v1/embeddings'
+    headers = {
+        'Content-Type': 'application/json',
+        'Authorization': f'Bearer {api_key}'
+    }
+    
+    payload = {
+        'model': model,
+        'input': texts,
+        'encoding_format': 'float'
+    }
+    
+    try:
+        response = requests.post(
+            embeddings_url,
+            headers=headers,
+            json=payload,
+            timeout=30,
+            verify=False
+        )
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.RequestException as e:
+        print(f'เกิดข้อผิดพลาด: {e}')
+        raise
+
+# ตัวอย่างการสร้าง Embeddings
+if __name__ == '__main__':
+    embeddings_result = create_embeddings(
+        ['Academia edu uses', 'Machine learning is amazing'],
+        model='Qwen3-Embedding-4B'
+    )
+    print(f"Embeddings: {embeddings_result['data']}")
