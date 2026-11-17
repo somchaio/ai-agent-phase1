@@ -90,9 +90,19 @@ def test_router_other_text_cancels_pending():
     assert out["pending_web"] == ""
 
 
+def test_router_explicit_web_without_pending_uses_previous_question():
+    """เมื่อไม่มี pending_web แต่ผู้ใช้พิมพ์สั่ง 'ค้นเว็บ' อย่างชัดเจน ระบบต้องดึงคำถามก่อนหน้าส่งเข้า research ทันทีโดยไม่เปลือง LLM"""
+    llm = FakeLLM()
+    out = _make_router(llm)(_router_state("ค้นเว็บ", pending=""))
+    assert llm.calls == 0
+    assert out["plan"] == [{"agent": "research", "task": "ลาคลอดได้กี่วัน", "standalone": True}]
+    assert out["pending_web"] == ""
+
+
 def test_router_yes_without_pending_uses_llm():
-    llm = FakeLLM('[{"agent": "general", "task": "ค้นเว็บ"}]')
-    _make_router(llm)(_router_state("ค้นเว็บ", pending=""))
+    """คำตอบรับสั้นๆ (เช่น 'ตกลง' / 'ok') เมื่อไม่มี pending_web ต้องส่งให้ Router LLM ตีความตามปกติ"""
+    llm = FakeLLM('[{"agent": "general", "task": "ตกลง"}]')
+    _make_router(llm)(_router_state("ตกลง", pending=""))
     assert llm.calls == 1
 
 

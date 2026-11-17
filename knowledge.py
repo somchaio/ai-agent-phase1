@@ -1,10 +1,12 @@
+# ==================== 2. ไฟล์ knowledge.py (ฉบับเต็ม) ====================
 """knowledge.py - ฐานความรู้หลายเอกสาร
-ไฟล์ต้นฉบับ: data/uploads | เวกเตอร์: Chroma | ทะเบียนและสถานะ: ตาราง documents ใน app.sqlite
+ไฟล์ต้นฉบับ: data/uploads | เวกเตอร์: Chroma | คำสำคัญตรงตัว: SQLite FTS5 | ทะเบียนและสถานะ: ตาราง documents ใน app.sqlite
 ใช้เป็น retriever ของ Agent ได้โดยตรง (มีเมธอด invoke)"""
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -14,7 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from db import db, ensure_phase2_columns, get_extended_settings, save_extended_settings
+from db import (
+    db,
+    delete_doc_from_fts,
+    ensure_phase2_columns,
+    get_extended_settings,
+    index_chunks_to_fts,
+    save_extended_settings,
+)
 from extract import TABLE_EXTS, ExtractError, extract_tables, extract_text, sniff
 from providers import embedding_id, get_embeddings, get_env
 from tables import TableStore
@@ -167,6 +176,7 @@ class KnowledgeBase:
             return
         self._open().delete(where={"doc_id": doc_id})
         self.tables.drop_doc(doc_id)
+        delete_doc_from_fts(doc_id)
 
         with db() as c:
             c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
@@ -217,6 +227,7 @@ class KnowledgeBase:
             old_path = existing["stored_path"]
             try:
                 self._open().delete(where={"doc_id": doc_id})
+                delete_doc_from_fts(doc_id)
             except Exception:
                 pass
             with db() as c:
@@ -396,6 +407,7 @@ class KnowledgeBase:
         try:
             self._open().delete(where={"doc_id": doc_id})
             self.tables.drop_doc(doc_id)
+            delete_doc_from_fts(doc_id)
         except Exception:
             log.warning("kb_cleanup_failed", extra={"fields": {"doc": doc_id}})
         self._set(doc_id, status="failed", error=message)
@@ -407,9 +419,13 @@ class KnowledgeBase:
         splitter, items = self._splitter(), []
         for loc, text in extracted.sections:
             source = f"{filename} ({loc})" if loc else filename
+            meta = {"doc_id": doc_id, "filename": filename, "source": source}
+            m_page = re.search(r"(\d+)", loc or "")
+            if m_page:
+                meta["page"] = int(m_page.group(1))
             for piece in splitter.split_text(text):
                 if piece.strip():
-                    items.append((piece, piece, {"doc_id": doc_id, "source": source}))
+                    items.append((piece, piece, dict(meta)))
         return items
 
     def _table_items(self, doc_id, filename, path, ext) -> tuple[list, str]:
@@ -432,7 +448,7 @@ class KnowledgeBase:
                         continue
                     for piece in splitter.split_text(f"{ident}{t['columns'][j]}: {r[j]}"):
                         items.append((piece, f"[ตาราง {t['name']} _row={i}] {piece}",
-                                      {"doc_id": doc_id, "source": f"{where} แถว {i}"}))
+                                      {"doc_id": doc_id, "filename": filename, "source": f"{where} แถว {i}"}))
         limit = int(get_env("MAX_NARRATIVE_CHUNKS", "20000") or 20000)
         if len(items) > limit:
             raise ExtractError(f"ข้อความบรรยายมีมากเกินกำหนด ({len(items):,} ชิ้น) กรุณาแบ่งไฟล์")
@@ -453,11 +469,12 @@ class KnowledgeBase:
         started = time.perf_counter()
         try:
             with db() as c:
-                row = c.execute("SELECT filename, stored_path, note FROM documents "
+                row = c.execute("SELECT filename, stored_path, source_url, note FROM documents "
                                 "WHERE id = ? AND status = 'processing'", (doc_id,)).fetchone()
             if not row:
                 return
             path, filename = row["stored_path"], row["filename"]
+            source_url = row["source_url"] or ""
             ext = os.path.splitext(path)[1].lower()
             pages = ocr_pages = 0
             note = None
@@ -481,6 +498,16 @@ class KnowledgeBase:
                     note = row["note"]
 
             self._add_vectors(doc_id, items)
+            fts_chunks = [
+                {
+                    "chunk_id": f"{doc_id}:{idx}",
+                    "page": b[2].get("page", ""),
+                    "text": b[1],
+                }
+                for idx, b in enumerate(items)
+            ]
+            index_chunks_to_fts(doc_id, filename, fts_chunks, source_url=source_url)
+
             emb_label = embedding_id()
             self._set(
                 doc_id,
@@ -542,6 +569,10 @@ class KnowledgeBase:
         shutil.rmtree(self.chroma_dir, ignore_errors=True)
         self.tables.reset()
         with db() as c:
+            try:
+                c.execute("DELETE FROM kb_chunks_fts")
+            except Exception:
+                pass
             ids = [r["id"] for r in c.execute(
                 "SELECT id FROM documents WHERE stored_path IS NOT NULL ORDER BY created_at")]
             c.execute("UPDATE documents SET status = 'processing', error = NULL, chunks = 0, note = NULL, "
@@ -794,8 +825,8 @@ class KnowledgeBase:
             raise ValueError("KB_MAX_DISTANCE ต้องอยู่ระหว่าง 0.05 ถึง 2.0")
 
         ocr_prov = str(payload.get("ocr_provider", "tesseract")).lower()
-        if ocr_prov not in ("tesseract", "vision"):
-            raise ValueError("ocr_provider ต้องเป็น tesseract หรือ vision")
+        if ocr_prov not in ("tesseract", "openthai", "vision"):
+            raise ValueError("ocr_provider ต้องเป็น tesseract, openthai หรือ vision")
 
         old_key = f"{embedding_id()}|{self.chunk_size}|{self.chunk_overlap}"
 
@@ -859,6 +890,10 @@ class KnowledgeBase:
             self._emb = None
 
         with db() as c:
+            try:
+                c.execute("DELETE FROM kb_chunks_fts")
+            except Exception:
+                pass
             ids = [
                 r["id"]
                 for r in c.execute(
@@ -884,6 +919,7 @@ class KnowledgeBase:
             )
         try:
             self._open().delete(where={"doc_id": doc_id})
+            delete_doc_from_fts(doc_id)
         except Exception:
             pass
         self._executor.submit(self._ingest, doc_id)

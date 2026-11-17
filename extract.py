@@ -1,23 +1,32 @@
-"""extract.py - ดึงข้อความจากไฟล์ที่อัปโหลด พร้อม OCR สำหรับหน้า PDF ที่เป็นภาพสแกน (รองรับ Vision LLM & Table)"""
+# ==================== 1. ไฟล์ extract.py (ฉบับเต็ม) ====================
+"""extract.py - ดึงข้อความจากไฟล์ที่อัปโหลด พร้อม OCR สำหรับหน้า PDF สแกนและรูปภาพ (รองรับ Tesseract, OpenThai 2.0 OCR Text & Vision LLM)"""
 import csv
 import io
 import logging
 import os
 import re
+import sys
+import threading
 import zipfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from providers import env_bool, get_env
 
 log = logging.getLogger("agent-api")
 
-ALLOWED = (".txt", ".md", ".markdown", ".pdf", ".docx", ".xlsx", ".csv")
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+ALLOWED = (".txt", ".md", ".markdown", ".pdf", ".docx", ".xlsx", ".csv", *IMAGE_EXTS)
 OLD_OFFICE = (".doc", ".xls", ".ppt")
 MIN_TEXT_CHARS = 20            # หน้า PDF ที่ดึงข้อความตรง ๆ ได้น้อยกว่านี้ ถือว่าเป็นภาพสแกน
 OCR_DPI = 200
 MAX_UNZIPPED = 200 * 1024 * 1024
 # Tesseract ภาษาไทยมักแทรกช่องว่างระหว่างคำ ตัดออกเพื่อให้ข้อความอ่านและค้นได้ต่อเนื่อง
 _THAI_GAP = re.compile(r"(?<=[\u0E00-\u0E7F])[ \t]+(?=[\u0E00-\u0E7F])")
+
+_OPENTHAI_LOCK = threading.Lock()
+_OPENTHAI_ENGINE = None
+_OPENTHAI_LOADED_DIR = ""
 
 
 class ExtractError(Exception):
@@ -41,10 +50,17 @@ def _int(name: str, default: int) -> int:
 
 def sniff(ext: str, head: bytes) -> None:
     """ตรวจว่าเนื้อไฟล์ตรงกับนามสกุล (กันไฟล์อื่นสวมนามสกุล)"""
+    ext = ext.lower()
     if ext == ".pdf":
         ok = b"%PDF" in head[:1024]
     elif ext in (".docx", ".xlsx"):
         ok = head.startswith(b"PK")
+    elif ext == ".png":
+        ok = head.startswith(b"\x89PNG\r\n\x1a\n")
+    elif ext in (".jpg", ".jpeg"):
+        ok = head.startswith(b"\xff\xd8\xff")
+    elif ext == ".webp":
+        ok = len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
     else:
         ok = b"\x00" not in head
     if not ok:
@@ -197,12 +213,65 @@ def _ocr_vision_png(png_bytes: bytes) -> str:
         raise ExtractError(f"Vision OCR ({model}) ไม่สำเร็จ: {e}") from e
 
 
-def _ocr_page(page) -> str:
-    pix = page.get_pixmap(dpi=OCR_DPI)
-    png_bytes = pix.tobytes("png")
+def _get_openthai_ocr():
+    """โหลดโมเดล OpenThai 2.0 OCR Text (4 MB ONNX) ครั้งเดียวแล้วเก็บไว้ใช้ซ้ำ"""
+    global _OPENTHAI_ENGINE, _OPENTHAI_LOADED_DIR
+    raw_dir = get_env("OPENTHAI_OCR_DIR", "./data/models/OpenThai2.0-OCR-Text") or "./data/models/OpenThai2.0-OCR-Text"
+    model_dir = Path(raw_dir).resolve()
+    threads = max(1, _int("OPENTHAI_OCR_THREADS", 2))
+
+    with _OPENTHAI_LOCK:
+        if _OPENTHAI_ENGINE is not None and _OPENTHAI_LOADED_DIR == str(model_dir):
+            return _OPENTHAI_ENGINE
+
+        if not (model_dir / "runtime" / "line_engine.py").is_file():
+            if env_bool("OPENTHAI_OCR_AUTO_DOWNLOAD", True):
+                try:
+                    from huggingface_hub import snapshot_download
+                    os.makedirs(model_dir, exist_ok=True)
+                    snapshot_download(repo_id="iapp/OpenThai2.0-OCR-Text", local_dir=str(model_dir))
+                except Exception as e:
+                    raise ExtractError(
+                        f"ไม่พบโมเดล OpenThai OCR ที่ {model_dir} และดาวน์โหลดอัตโนมัติไม่สำเร็จ: {e}"
+                    ) from e
+            else:
+                raise ExtractError(
+                    f"ไม่พบโมเดล OpenThai 2.0 OCR Text ใน {model_dir} "
+                    "(รัน: hf download iapp/OpenThai2.0-OCR-Text --local-dir ./data/models/OpenThai2.0-OCR-Text)"
+                )
+
+        try:
+            if str(model_dir) not in sys.path:
+                sys.path.insert(0, str(model_dir))
+            from runtime.line_engine import LineOCR
+            _OPENTHAI_ENGINE = LineOCR(str(model_dir), threads=threads)
+            _OPENTHAI_LOADED_DIR = str(model_dir)
+            return _OPENTHAI_ENGINE
+        except ImportError as e:
+            raise ExtractError(
+                f"ขาดแพ็กเกจสำหรับ OpenThai OCR ({e}) กรุณารัน: pip install onnxruntime opencv-python-headless pyclipper"
+            ) from e
+        except Exception as e:
+            raise ExtractError(f"โหลดโมเดล OpenThai 2.0 OCR Text ไม่สำเร็จ: {e}") from e
+
+
+def _ocr_openthai_png(png_bytes: bytes) -> str:
+    """อ่านข้อความภาษาไทย+อังกฤษจากภาพ PNG bytes ด้วย OpenThai 2.0 OCR Text"""
+    from PIL import Image
+    ocr = _get_openthai_ocr()
+    with Image.open(io.BytesIO(png_bytes)) as img:
+        rgb = img.convert("RGB")
+        result = ocr.read(rgb)
+    text = (result.get("text") or "").strip() if isinstance(result, dict) else str(result).strip()
+    return text
+
+
+def _ocr_png_bytes(png_bytes: bytes) -> str:
     ocr_mode = (get_env("OCR_PROVIDER", "tesseract") or "tesseract").lower()
     if ocr_mode == "vision":
         return _ocr_vision_png(png_bytes)
+    if ocr_mode == "openthai":
+        return _ocr_openthai_png(png_bytes)
 
     import pytesseract
     from PIL import Image
@@ -216,6 +285,35 @@ def _ocr_page(page) -> str:
         except RuntimeError:
             raise ExtractError("OCR ไม่สำเร็จ (ใช้เวลานานเกินกำหนด หรือชุดภาษาไม่ครบ)")
     return _THAI_GAP.sub("", text).strip()
+
+
+def _current_ocr_engine_label() -> str:
+    ocr_mode = (get_env("OCR_PROVIDER", "tesseract") or "tesseract").lower()
+    if ocr_mode == "vision":
+        return get_env("OCR_VISION_MODEL", "ict-vllm/typhoon-ocr-1-5") or "ict-vllm/typhoon-ocr-1-5"
+    if ocr_mode == "openthai":
+        return "openthai-2.0-ocr-text"
+    return "tesseract"
+
+
+def _ocr_page(page) -> str:
+    pix = page.get_pixmap(dpi=OCR_DPI)
+    return _ocr_png_bytes(pix.tobytes("png"))
+
+
+def _extract_image(path: str) -> Extracted:
+    from PIL import Image
+    buf = io.BytesIO()
+    with Image.open(path) as img:
+        img.convert("RGB").save(buf, format="PNG")
+    text = _ocr_png_bytes(buf.getvalue())
+    sections = [("ภาพ 1", text)] if text else []
+    return Extracted(
+        sections,
+        pages=1,
+        ocr_pages=1,
+        ocr_engine=_current_ocr_engine_label(),
+    )
 
 
 def _extract_pdf(path: str) -> Extracted:
@@ -237,28 +335,19 @@ def _extract_pdf(path: str) -> Extracted:
         if len(need_ocr) > max_ocr:
             raise ExtractError(f"PDF มี {len(need_ocr)} หน้าที่ต้อง OCR เกินกำหนด {max_ocr} หน้า "
                                "กรุณาแบ่งไฟล์แล้วอัปโหลดใหม่")
-        done = 0
         for i in need_ocr:
             t = _ocr_page(doc[i])
             if t:
                 texts[i] = t
-                done += 1
     finally:
         doc.close()
-
-    ocr_mode = (get_env("OCR_PROVIDER", "tesseract") or "tesseract").lower()
-    ocr_engine = (
-        (get_env("OCR_VISION_MODEL", "ict-vllm/typhoon-ocr-1-5") or "ict-vllm/typhoon-ocr-1-5")
-        if ocr_mode == "vision"
-        else "tesseract"
-    )
 
     sections = [(f"หน้า {i + 1}", t) for i, t in enumerate(texts) if t]
     return Extracted(
         sections,
         pages=n,
         ocr_pages=len(need_ocr),
-        ocr_engine=ocr_engine if need_ocr else "",
+        ocr_engine=_current_ocr_engine_label() if need_ocr else "",
     )
 
 
@@ -275,6 +364,8 @@ def extract_text(path: str, ext: str) -> Extracted:
             result = _extract_docx(path)
         elif ext == ".pdf":
             result = _extract_pdf(path)
+        elif ext in IMAGE_EXTS:
+            result = _extract_image(path)
         else:
             raise ExtractError("ไม่รองรับไฟล์ชนิดนี้")
         if sum(len(t) for _, t in result.sections) > _int("MAX_TEXT_CHARS", 3_000_000):

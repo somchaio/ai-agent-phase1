@@ -54,6 +54,8 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("RATE_LIMIT_PER_MIN", "100")
     monkeypatch.setenv("TABLES_DB", str(tmp_path / "tables.sqlite"))
     monkeypatch.setenv("KB_MAX_DISTANCE", "2")
+    monkeypatch.setenv("REQUIRE_ADMIN_APPROVAL", "false")
+
 
     with TestClient(api.app) as c:
         c.fake = fake
@@ -191,3 +193,22 @@ def test_admin_only_upload_switch(client, other, monkeypatch):
     assert upload(other).status_code == 403
     assert upload(client).status_code == 200
     kb().drain()
+
+def test_admin_approval_and_duplicate_email(client, other, monkeypatch):
+    monkeypatch.setenv("REQUIRE_ADMIN_APPROVAL", "true")
+    # คนแรกเป็น Admin อนุมัติทันที
+    r1 = client.post("/web/register", json={"username": "alice", "email": "alice@test.com", "password": "password123"})
+    assert r1.status_code == 200 and r1.json()["is_admin"] is True
+
+    # คนที่สองติดสถานะรออนุมัติ และห้ามใช้อีเมลซ้ำกับ alice
+    dup = other.post("/web/register", json={"username": "bob", "email": "ALICE@test.com", "password": "password123"})
+    assert dup.status_code == 409
+
+    r2 = other.post("/web/register", json={"username": "bob", "email": "bob@test.com", "password": "password123"})
+    assert r2.status_code == 200 and r2.json()["pending_approval"] is True
+    assert other.post("/web/login", json={"username": "bob", "password": "password123"}).status_code == 403
+
+    # Admin กดอนุมัติแล้ว bob จึงล็อกอินได้
+    bob_id = [u["id"] for u in client.get("/web/users").json()["users"] if u["username"] == "bob"][0]
+    assert client.patch(f"/web/users/{bob_id}", json={"is_approved": True}).status_code == 200
+    assert other.post("/web/login", json={"username": "bob", "password": "password123"}).status_code == 200

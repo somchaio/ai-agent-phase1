@@ -277,6 +277,7 @@ def get_extended_settings(conn: sqlite3.Connection | None = None) -> dict[str, A
 
         env_allow_reg = (get_env("ALLOW_REGISTRATION", "true") or "true").strip().lower() == "true"
         env_kb_admin = (get_env("KB_UPLOAD_ADMIN_ONLY", "false") or "false").strip().lower() == "true"
+        env_req_approval = (get_env("REQUIRE_ADMIN_APPROVAL", "true") or "true").strip().lower() == "true"
 
         allow_reg = stored.get("allow_registration")
         if allow_reg is None:
@@ -288,7 +289,8 @@ def get_extended_settings(conn: sqlite3.Connection | None = None) -> dict[str, A
 
         req_approval = stored.get("require_admin_approval")
         if req_approval is None:
-            req_approval = True
+            req_approval = env_req_approval
+
 
         smtp_pass_val = str(stored.get("smtp_pass") or get_env("SMTP_PASS", "") or "")
 

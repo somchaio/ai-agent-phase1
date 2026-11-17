@@ -720,13 +720,13 @@ $("#auth-form").addEventListener("submit", async (e) => {
       if (!first_name || !last_name) {
         throw new Error("กรุณากรอกชื่อและนามสกุลให้ครบถ้วน");
       }
-            if (email) {
+      if (email) {
         if (lastCheckedRegEmail !== email) {
           await verifyRegisterEmailAvailable(email);
         }
-        // if (isRegEmailDuplicate) {
-        //   throw new Error("อีเมลนี้ถูกใช้สมัครสมาชิกไปแล้ว กรุณาใช้อีเมลอื่น");
-        // }
+        if (isRegEmailDuplicate) {
+          throw new Error("อีเมลนี้ถูกใช้สมัครสมาชิกไปแล้ว กรุณาใช้อีเมลอื่น");
+        }
       }
     }
 

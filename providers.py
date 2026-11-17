@@ -485,6 +485,19 @@ def test_ocr_connection(params: dict) -> dict:
                 "ms": ms,
             }
 
+        if ocr_prov == "openthai":
+            set_runtime_overrides({"OCR_PROVIDER": "openthai"})
+            from extract import _ocr_openthai_png
+            reply = _ocr_openthai_png(png_bytes)
+            ms = int((time.perf_counter() - started) * 1000)
+            return {
+                "ok": True,
+                "provider": "openthai",
+                "model": "OpenThai 2.0 OCR Text (ONNX CPU)",
+                "reply": reply.strip()[:80] or "(พร้อมใช้งาน)",
+                "ms": ms,
+            }
+
         import pytesseract
         lang = get_env("OCR_LANG", "tha+eng") or "tha+eng"
         text = pytesseract.image_to_string(img, lang=lang, timeout=15)
