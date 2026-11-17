@@ -1,8 +1,8 @@
 """knowledge.py - ฐานความรู้หลายเอกสาร
 ไฟล์ต้นฉบับ: data/uploads | เวกเตอร์: Chroma | ทะเบียนและสถานะ: ตาราง documents ใน app.sqlite
 ใช้เป็น retriever ของ Agent ได้โดยตรง (มีเมธอด invoke)"""
-import json
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -14,10 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from db import db
+from db import db, ensure_phase2_columns, get_extended_settings, save_extended_settings
 from extract import TABLE_EXTS, ExtractError, extract_tables, extract_text, sniff
-from tables import TableStore
 from providers import embedding_id, get_embeddings, get_env
+from tables import TableStore
 
 log = logging.getLogger("agent-api")
 
@@ -35,24 +35,26 @@ def clean_filename(name: str | None) -> str:
         name = stem[: max(1, 120 - len(ext))] + ext
     return name or "unnamed"
 
+
 def _max_distance() -> float:
     try:
         return float(get_env("KB_MAX_DISTANCE", "0.67") or 0.67)
     except ValueError:
         return 0.67
 
+
 class KnowledgeBase:
     def __init__(self, chunk_size: int = 500, chunk_overlap: int = 50, k: int = 4):
         self.chunk_size, self.chunk_overlap, self.k = chunk_size, chunk_overlap, k
         self.upload_dir = get_env("UPLOAD_DIR", "./data/uploads")
         self.chroma_dir = get_env("KB_CHROMA_DIR", "./data/chroma_kb")
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kb-ingest")  # ทำทีละไฟล์
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kb-ingest")
         self._lock = threading.Lock()
         self._client = self._col = self._emb = None
         self._tag = ""
         self.tables = TableStore()
 
-    # ---------- เปิดของหนักเมื่อใช้จริงครั้งแรก (ไม่ทำตอนสร้างอ็อบเจกต์) ----------
+    # ---------- เปิดของหนักเมื่อใช้จริงครั้งแรก ----------
     def _open(self):
         with self._lock:
             if self._col is None:
@@ -86,7 +88,7 @@ class KnowledgeBase:
         return [Document(page_content=d, metadata=m or {})
                 for d, m, dist in zip(res["documents"][0], res["metadatas"][0], res["distances"][0])
                 if dist <= limit]
-    
+
     # ---------- รับไฟล์ ----------
     def save_upload(self, fileobj, ext: str, max_bytes: int) -> tuple[str, int, str]:
         """เขียนไฟล์ลงดิสก์ทีละส่วน ตัดทันทีเมื่อเกินขนาด คืน (path, ขนาด, sha256)"""
@@ -128,24 +130,19 @@ class KnowledgeBase:
         self._executor.submit(self._ingest, doc_id)
         return doc_id
 
-    # ---------- ทะเบียนเอกสาร ----------
-    # def list_documents(self) -> list[dict]:
-    #     with db() as c:
-    #         rows = c.execute(
-    #             "SELECT d.id, d.filename, d.kind, d.status, d.error, d.note, d.chunks, d.pages, d.ocr_pages, "
-    #             "d.size_bytes, d.created_at, d.owner_id, u.username AS owner "
-    #             "FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
-    #             "ORDER BY d.created_at DESC").fetchall()
-    #     return [dict(r) for r in rows]
-
-    # Gemini 4 Argon---------- ทะเบียนเอกสาร (แก้ SELECT ใน list_documents ให้มี d.source_url) ----------
+    # ---------- ทะเบียนเอกสาร (รวม embedding_model และ source_url) ----------
     def list_documents(self) -> list[dict]:
+        ensure_phase2_columns()
+        current_emb = self._tag or embedding_id()
         with db() as c:
             rows = c.execute(
                 "SELECT d.id, d.filename, d.kind, d.source_url, d.status, d.error, d.note, "
-                "d.chunks, d.pages, d.ocr_pages, d.size_bytes, d.created_at, d.owner_id, u.username AS owner "
+                "d.chunks, d.pages, d.ocr_pages, d.size_bytes, d.created_at, d.owner_id, "
+                "COALESCE(d.embedding_model, ?) AS embedding_model, u.username AS owner "
                 "FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
-                "ORDER BY d.created_at DESC").fetchall()
+                "ORDER BY d.created_at DESC",
+                (current_emb,),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def get_document(self, doc_id: str) -> dict | None:
@@ -168,7 +165,7 @@ class KnowledgeBase:
         doc = self.get_document(doc_id)
         if not doc:
             return
-        self._open().delete(where={"doc_id": doc_id})  # ลบเวกเตอร์ก่อน ถ้าพังจะยังไม่ลบทะเบียน
+        self._open().delete(where={"doc_id": doc_id})
         self.tables.drop_doc(doc_id)
 
         with db() as c:
@@ -179,7 +176,7 @@ class KnowledgeBase:
             except FileNotFoundError:
                 pass
 
-    # Gemini 4 Argon---------- นำเข้าจากเว็บ / Crawl (ขั้น B2: แนวทาง A + B) ----------
+    # ---------- นำเข้าจากเว็บ / Crawl (แนวทาง A + B) ----------
     def upsert_url_document(
         self,
         *,
@@ -189,10 +186,6 @@ class KnowledgeBase:
         text: str,
         section: str = "news",
     ) -> tuple[str, str]:
-        """
-        บันทึกหรืออัปเดตเอกสารจากหน้าเว็บ (kind='url')
-        คืนค่า (doc_id, action) โดย action คือ 'added' | 'updated' | 'unchanged'
-        """
         full_text = f"หัวข้อ: {title}\nหมวดหมู่: {section}\nแหล่งที่มา: {url}\n\n{text.strip()}\n"
         raw = full_text.encode("utf-8")
         digest = hashlib.sha256(raw).hexdigest()
@@ -253,7 +246,6 @@ class KnowledgeBase:
         return doc_id, "added"
 
     def get_crawl_state(self) -> dict:
-        """อ่านตั้งค่าโดเมนที่อนุญาต สถานะการดึงล่าสุด และรายการลิงก์ PDF ที่ติดสิทธิ์ robots.txt"""
         default_domains = ["www.phuket-vichit.go.th"]
         with db() as c:
             rows = dict(
@@ -292,7 +284,6 @@ class KnowledgeBase:
         resolver=None,
         delay_seconds: float = 1.0,
     ) -> dict:
-        """ดึงข้อมูลจากเว็บตามหมวดที่กำหนด บันทึกหน้าข่าว (A) และเก็บลิงก์ PDF ที่ติด robots.txt (B)"""
         from urllib.parse import urlparse
         import httpx
         from ingest.crawler import DEFAULT_SEED_PATHS, crawl_site
@@ -395,14 +386,15 @@ class KnowledgeBase:
 
     # ---------- ประมวลผลเบื้องหลัง ----------
     def _set(self, doc_id: str, **fields) -> None:
-        cols = ", ".join(f"{k} = ?" for k in fields)  # ชื่อคอลัมน์มาจากโค้ดเราเท่านั้น
+        ensure_phase2_columns()
+        cols = ", ".join(f"{k} = ?" for k in fields)
         with db() as c:
             c.execute(f"UPDATE documents SET {cols}, updated_at = ? WHERE id = ?",
                       (*fields.values(), time.time(), doc_id))
 
     def _fail(self, doc_id: str, message: str) -> None:
         try:
-            self._open().delete(where={"doc_id": doc_id})  # ล้างชิ้นข้อมูลที่ใส่ไปครึ่งทาง
+            self._open().delete(where={"doc_id": doc_id})
             self.tables.drop_doc(doc_id)
         except Exception:
             log.warning("kb_cleanup_failed", extra={"fields": {"doc": doc_id}})
@@ -412,7 +404,6 @@ class KnowledgeBase:
         return RecursiveCharacterTextSplitter(chunk_size=self.chunk_size, chunk_overlap=self.chunk_overlap)
 
     def _text_items(self, doc_id, filename, extracted) -> list:
-        """คืน [(ข้อความที่ embed, ข้อความที่เก็บ, metadata)]"""
         splitter, items = self._splitter(), []
         for loc, text in extracted.sections:
             source = f"{filename} ({loc})" if loc else filename
@@ -422,7 +413,6 @@ class KnowledgeBase:
         return items
 
     def _table_items(self, doc_id, filename, path, ext) -> tuple[list, str]:
-        """เก็บทุกชีตเป็นตาราง SQL และ embed เฉพาะคอลัมน์ข้อความบรรยาย"""
         sheets = extract_tables(path, ext)
         if not sheets:
             raise ExtractError("ไม่พบข้อมูลตารางในไฟล์ (ต้องมีแถวหัวคอลัมน์)")
@@ -459,7 +449,6 @@ class KnowledgeBase:
                     embeddings=emb.embed_documents([b[0] for b in batch]),
                     metadatas=[b[2] for b in batch])
 
-# Gemini 4 Argon (หมายเหตุเล็กน้อยใน knowledge.py: ในเมธอด _ingest เดิม ถ้าต้องการคงค่า note ของหมวดหมู่ไว้ไม่ให้ถูกเขียนทับเป็น None ให้แก้บรรทัด note = None ใน _ingest เป็น note = row["note"] และเพิ่ม note ใน SELECT filename, stored_path, note FROM documents ... ครับ)
     def _ingest(self, doc_id: str) -> None:
         started = time.perf_counter()
         try:
@@ -480,19 +469,29 @@ class KnowledgeBase:
                 pages, ocr_pages = extracted.pages, extracted.ocr_pages
                 if not items:
                     raise ExtractError("ไม่พบข้อความในไฟล์ (ไฟล์ว่าง หรือเป็นภาพที่ OCR อ่านไม่ได้)")
-                
-                # กำหนด note โดยอ่านจาก row["note"]
+
                 current_note = row["note"] or ""
                 if ocr_pages > 0 and getattr(extracted, "ocr_engine", None):
                     ocr_tag = f"OCR: {extracted.ocr_engine}"
-                    note = f"{current_note} | {ocr_tag}".strip(" |") if current_note else ocr_tag
+                    if ocr_tag not in current_note:
+                        note = f"{current_note} | {ocr_tag}".strip(" |") if current_note else ocr_tag
+                    else:
+                        note = current_note
                 else:
                     note = row["note"]
 
-                
             self._add_vectors(doc_id, items)
-            self._set(doc_id, status="ready", error=None, chunks=len(items),
-                      pages=pages, ocr_pages=ocr_pages, note=note)
+            emb_label = embedding_id()
+            self._set(
+                doc_id,
+                status="ready",
+                error=None,
+                chunks=len(items),
+                pages=pages,
+                ocr_pages=ocr_pages,
+                note=note,
+                embedding_model=emb_label,
+            )
             log.info("kb_ingested", extra={"fields": {
                 "doc": doc_id, "chunks": len(items), "ocr_pages": ocr_pages,
                 "ms": int((time.perf_counter() - started) * 1000)}})
@@ -504,14 +503,13 @@ class KnowledgeBase:
 
     # ---------- เริ่มระบบ / ปิดระบบ ----------
     def start(self) -> None:
-        """เรียกหลัง init_db(): โหลดค่าตั้งค่าที่บันทึกไว้ ปิดงานที่ค้าง และนำเข้า knowledge.txt เดิม"""
+        ensure_phase2_columns()
         self.load_saved_settings()
         with db() as c:
             c.execute("UPDATE documents SET status = 'failed', updated_at = ?, "
                       "error = 'ถูกขัดจังหวะเมื่อเซิร์ฟเวอร์รีสตาร์ต กรุณาลบแล้วอัปโหลดใหม่' "
                       "WHERE status = 'processing'", (time.time(),))
         self._import_legacy()
-
 
     def _import_legacy(self) -> None:
         path = get_env("KNOWLEDGE_FILE", "knowledge.txt")
@@ -536,11 +534,9 @@ class KnowledgeBase:
             c.execute("INSERT OR IGNORE INTO app_meta (key, value) VALUES ('legacy_import', 'done')")
 
     def drain(self, timeout: float = 120) -> None:
-        """รอให้งานที่ค้างอยู่เสร็จ (ใช้ในเทสต์)"""
         self._executor.submit(lambda: None).result(timeout=timeout)
 
     def rebuild(self) -> None:
-        """สร้าง Chroma และตารางใหม่ทั้งหมดจากไฟล์ต้นฉบับ (ต้องหยุดเซิร์ฟเวอร์ก่อน)"""
         if self._col is not None:
             raise RuntimeError("เรียก rebuild ได้ก่อนเปิดใช้ฐานความรู้เท่านั้น")
         shutil.rmtree(self.chroma_dir, ignore_errors=True)
@@ -558,7 +554,7 @@ class KnowledgeBase:
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
-        # ---------- ตั้งค่าระบบ (ขั้น C: โมเดล / Embedding / OCR / ตาราง) ----------
+    # ---------- ตั้งค่าระบบ (โมเดล / Embedding / OCR / Connections / Tavily / ตาราง) ----------
     def load_saved_settings(self) -> dict:
         from providers import set_runtime_overrides
         with db() as c:
@@ -569,7 +565,10 @@ class KnowledgeBase:
             saved = json.loads(row["value"])
         except json.JSONDecodeError:
             return {}
-        set_runtime_overrides(saved.get("env", {}))
+        env_dict = saved.get("env", {})
+        set_runtime_overrides(env_dict)
+        if env_dict.get("TAVILY_API_KEY"):
+            os.environ["TAVILY_API_KEY"] = str(env_dict["TAVILY_API_KEY"])
         if "chunk_size" in saved:
             self.chunk_size = int(saved["chunk_size"])
         if "chunk_overlap" in saved:
@@ -599,6 +598,7 @@ class KnowledgeBase:
                 "has_key": bool(get_env("MATCHA_API_KEY", "")),
                 "masked_key": self._mask_key(get_env("MATCHA_API_KEY", "")),
                 "api_type": "Chat Completions / Embeddings / Vision OCR",
+                "category": "llm",
             },
             {
                 "id": "openrouter",
@@ -607,6 +607,7 @@ class KnowledgeBase:
                 "has_key": bool(get_env("OPENROUTER_API_KEY", "")),
                 "masked_key": self._mask_key(get_env("OPENROUTER_API_KEY", "")),
                 "api_type": "Chat Completions / Embeddings",
+                "category": "llm",
             },
             {
                 "id": "groq",
@@ -615,6 +616,7 @@ class KnowledgeBase:
                 "has_key": bool(get_env("GROQ_API_KEY", "")),
                 "masked_key": self._mask_key(get_env("GROQ_API_KEY", "")),
                 "api_type": "Chat Completions",
+                "category": "llm",
             },
             {
                 "id": "gemini",
@@ -623,6 +625,7 @@ class KnowledgeBase:
                 "has_key": bool(get_env("GOOGLE_API_KEY", "")),
                 "masked_key": self._mask_key(get_env("GOOGLE_API_KEY", "")),
                 "api_type": "Chat / Embeddings",
+                "category": "llm",
             },
             {
                 "id": "custom",
@@ -631,8 +634,35 @@ class KnowledgeBase:
                 "has_key": bool(get_env("CUSTOM_API_KEY", "")),
                 "masked_key": self._mask_key(get_env("CUSTOM_API_KEY", "")),
                 "api_type": "OpenAI-Compatible",
+                "category": "llm",
+            },
+            {
+                "id": "tavily",
+                "name": "Tavily Web Search & Crawling API",
+                "url": get_env("TAVILY_BASE_URL", "https://api.tavily.com") or "https://api.tavily.com",
+                "has_key": bool(get_env("TAVILY_API_KEY", "")),
+                "masked_key": self._mask_key(get_env("TAVILY_API_KEY", "")),
+                "api_type": "Web Search / Crawling",
+                "category": "web_search",
             },
         ]
+
+        ext_cfg = get_extended_settings()
+        for cg in ext_cfg.get("custom_connections") or []:
+            raw_k = cg.get("api_key", "")
+            connections.append(
+                {
+                    "id": cg["id"],
+                    "name": cg["name"],
+                    "url": cg.get("url", ""),
+                    "default_model": cg.get("default_model", ""),
+                    "has_key": bool(raw_k),
+                    "masked_key": self._mask_key(raw_k),
+                    "api_type": cg.get("api_type", "OpenAI-Compatible Gateway"),
+                    "category": cg.get("category", "llm"),
+                    "is_custom_added": True,
+                }
+            )
 
         return {
             "llm_provider": (get_env("LLM_PROVIDER", "groq") or "groq").lower(),
@@ -669,7 +699,14 @@ class KnowledgeBase:
             "connections": connections,
         }
 
-    def update_connection(self, conn_id: str, url: str | None, api_key: str | None) -> dict:
+    def update_connection(
+        self,
+        conn_id: str,
+        url: str | None,
+        api_key: str | None,
+        name: str | None = None,
+        default_model: str | None = None,
+    ) -> dict:
         from providers import get_runtime_overrides, set_runtime_overrides
         cid = conn_id.strip().lower()
         url_key_map = {
@@ -678,29 +715,52 @@ class KnowledgeBase:
             "groq": (None, "GROQ_API_KEY"),
             "gemini": (None, "GOOGLE_API_KEY"),
             "custom": ("CUSTOM_BASE_URL", "CUSTOM_API_KEY"),
+            "tavily": ("TAVILY_BASE_URL", "TAVILY_API_KEY"),
         }
-        if cid not in url_key_map:
+
+        if cid in url_key_map:
+            url_env, key_env = url_key_map[cid]
+            updates = {}
+            if url_env and url and url.strip():
+                updates[url_env] = url.strip()
+            if key_env and api_key is not None and api_key.strip() and "•" not in api_key:
+                updates[key_env] = api_key.strip()
+                os.environ[key_env] = api_key.strip()
+            if updates:
+                set_runtime_overrides(updates)
+                saved = {
+                    "env": get_runtime_overrides(),
+                    "chunk_size": self.chunk_size,
+                    "chunk_overlap": self.chunk_overlap,
+                    "top_k": self.k,
+                }
+                with db() as c:
+                    c.execute(
+                        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('app_settings', ?)",
+                        (json.dumps(saved, ensure_ascii=False),),
+                    )
+            return self.get_settings_view()
+
+        ext = get_extended_settings()
+        custom_list = list(ext.get("custom_connections") or [])
+        found = False
+        for item in custom_list:
+            if item.get("id") == cid:
+                if name and name.strip():
+                    item["name"] = name.strip()
+                if url and url.strip():
+                    item["url"] = url.strip()
+                if default_model is not None:
+                    item["default_model"] = default_model.strip()
+                if api_key and api_key.strip() and "•" not in api_key:
+                    item["api_key"] = api_key.strip()
+                    if item.get("category") != "web_search":
+                        set_runtime_overrides({"CUSTOM_API_KEY": api_key.strip()})
+                found = True
+                break
+        if not found:
             raise ValueError(f"ไม่รู้จัก Connection: {cid}")
-        url_env, key_env = url_key_map[cid]
-        updates = {}
-        if url_env and url and url.strip():
-            updates[url_env] = url.strip()
-        if key_env and api_key is not None and api_key.strip() and "•" not in api_key:
-            updates[key_env] = api_key.strip()
-        if updates:
-            set_runtime_overrides(updates)
-            # บันทึกลง app_meta เพื่อให้คงอยู่หลังรีสตาร์ท
-            saved = {
-                "env": get_runtime_overrides(),
-                "chunk_size": self.chunk_size,
-                "chunk_overlap": self.chunk_overlap,
-                "top_k": self.k,
-            }
-            with db() as c:
-                c.execute(
-                    "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('app_settings', ?)",
-                    (json.dumps(saved, ensure_ascii=False),),
-                )
+        save_extended_settings({"custom_connections": custom_list})
         return self.get_settings_view()
 
     def update_settings(self, payload: dict) -> dict:
@@ -770,7 +830,6 @@ class KnowledgeBase:
             self.set_crawl_domains(payload["crawl_domains"])
 
         saved = {
-            # "env": {k: str(v) for k, v in env_map.items() if v is not None},
             "env": get_runtime_overrides(),
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
@@ -790,7 +849,6 @@ class KnowledgeBase:
         return self.get_settings_view()
 
     def rebuild_online(self) -> int:
-        """สั่งสร้างเวกเตอร์และตารางใหม่ทั้งหมดใน Background Worker โดยไม่ต้องหยุดเซิร์ฟเวอร์"""
         with self._lock:
             if self._client is not None and self._col is not None:
                 try:
@@ -817,10 +875,8 @@ class KnowledgeBase:
         return len(ids)
 
     def update_table_narrative(self, table_name: str, narrative_cols: list[str]) -> dict:
-        """เปลี่ยนคอลัมน์บรรยายของตาราง แล้วทำเวกเตอร์เฉพาะเอกสารตารางนั้นใหม่"""
         t = self.tables.set_narrative_columns(table_name, narrative_cols)
         doc_id = t["doc_id"]
-        # สั่งประมวลผลไฟล์ตารางนั้นใหม่เพื่อให้ Chroma และ note อัปเดตตรงกัน
         with db() as c:
             c.execute(
                 "UPDATE documents SET status = 'processing', error = NULL, updated_at = ? WHERE id = ?",

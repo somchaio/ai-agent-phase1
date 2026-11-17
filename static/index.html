@@ -4,15 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AI Agent Chat</title>
-    <link rel="stylesheet" href="/static/app.css?v=4">
+  <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+  <!-- หน้าเข้าสู่ระบบ / สมัครสมาชิก -->
   <section id="auth" hidden>
     <form id="auth-form" class="card">
       <h1>✦ AI Agent</h1>
-      <div class="tabs">
+      <div id="auth-tabs" class="tabs">
         <button type="button" id="tab-login" class="active">เข้าสู่ระบบ</button>
         <button type="button" id="tab-register">สมัครสมาชิก</button>
+      </div>
+      <div id="signup-closed-banner" class="signup-closed-note" hidden>
+        ระบบปิดรับสมัครสมาชิกสาธารณะชั่วคราว กรุณาติดต่อผู้ดูแลระบบ (Admin)
       </div>
       <input id="username" placeholder="ชื่อผู้ใช้ (A-Z a-z 0-9 _ . -)" autocomplete="username" required>
       <input id="password" type="password" placeholder="รหัสผ่าน (อย่างน้อย 8 ตัว)" autocomplete="current-password" required>
@@ -21,8 +25,8 @@
     </form>
   </section>
 
+  <!-- แอปพลิเคชันหลัก -->
   <div id="app" hidden>
-    <!-- Sidebar สไตล์ Gemini Enterprise / Open WebUI ตามภาพที่ 1 -->
     <aside id="sidebar">
       <div class="sb-brand">
         <span class="sb-logo sb-text"><strong>AI Agent</strong></span>
@@ -47,7 +51,9 @@
       <div class="sb-footer">
         <div class="sb-user-info">
           <span id="user-avatar" class="avatar-circle">U</span>
-          <span id="who" class="sb-username sb-text"></span>
+          <div class="sb-user-meta sb-text">
+            <span id="who" class="sb-username"></span>
+          </div>
         </div>
         <div class="sb-footer-actions">
           <button type="button" id="logout" class="sb-icon-btn" title="ออกจากระบบ">⏻</button>
@@ -55,26 +61,23 @@
       </div>
     </aside>
 
-    <!-- หน้าแชทหลัก (เอาปุ่ม ☰ และคำว่า แชทใหม่ ในกรอบสีแดงออกแล้ว) -->
+    <!-- หน้าแชทหลัก -->
     <main id="chat-view">
       <header class="top-bar" id="chat-top-bar">
         <span id="chat-title"></span>
       </header>
       <div id="messages"></div>
       <form id="composer">
-        <textarea id="input" rows="1" maxlength="2000" placeholder="พิมพ์คำถาม หรือสั่งงาน Agent... (Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่)"></textarea>
-        <button type="submit" id="send" class="primary">ส่ง</button>
+        <div class="composer-inner">
+          <textarea id="input" rows="1" maxlength="4000" placeholder="พิมพ์คำถาม หรือสั่งงาน Agent... (Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่, Esc = หยุดตอบ)"></textarea>
+          <button type="submit" id="send" class="primary">ส่ง</button>
+          <button type="button" id="stop-gen" class="danger-solid" hidden title="หยุดสร้างคำตอบ (Esc)">⏹ หยุด</button>
+        </div>
       </form>
     </main>
 
-
     <!-- หน้าฐานความรู้ (Knowledge Base) -->
     <main id="kb-view" hidden>
-      <!-- <header class="top-bar">
-        <button type="button" class="sidebar-toggle" title="แสดง/ซ่อนเมนูด้านซ้าย">☰</button>
-        <span id="kb-title">ฐานความรู้ (Knowledge Base)</span>
-      </header> -->
-
       <div class="kb-body">
         <div id="kb-live-banner" class="kb-banner" hidden>
           <span class="kb-spinner"></span>
@@ -99,13 +102,17 @@
         </div>
 
         <section id="kb-panel-files" class="kb-panel">
-          <div class="kb-card">
+          <div id="kb-upload-card" class="kb-card">
             <div class="kb-card-title">อัปโหลดเอกสารเข้าฐานความรู้</div>
             <form id="kb-form" class="kb-upload">
               <input id="kb-file" type="file" multiple>
               <button type="submit" id="kb-submit" class="primary">อัปโหลดไฟล์</button>
             </form>
             <div id="kb-hint" class="meta"></div>
+          </div>
+
+          <div id="kb-readonly-banner" class="kb-readonly-note" hidden>
+            🔒 บัญชีผู้ใช้งานทั่วไป (User) สามารถค้นหาและเรียกดูรายการเอกสารในคลังความรู้กลางได้เท่านั้น เฉพาะผู้ดูแลระบบ (Admin) จึงจะอัปโหลดหรือลบเอกสารได้
           </div>
 
           <div class="kb-table-wrap">
@@ -129,10 +136,30 @@
           <div id="kb-crawl-box" class="kb-card" hidden>
             <div class="kb-card-title">ดึงประกาศจากเว็บไซต์อัตโนมัติ (Crawl 5 หมวดข่าว: /news, council, law, plan, plan_vichit)</div>
             <div class="kb-upload">
-              <input id="kb-crawl-url" type="url" value="https://www.phuket-vichit.go.th" placeholder="https://www.phuket-vichit.go.th">
+              <input id="kb-crawl-url" type="url" placeholder="ระบุ URL เว็บไซต์หน่วยงาน">
               <button type="button" id="kb-crawl-btn" class="primary">ดึงข้อมูลใหม่</button>
             </div>
             <div id="kb-crawl-status" class="meta"></div>
+
+            <div class="crawl-schedule-row">
+              <div>
+                <div class="doc-title">ตั้งเวลาดึงข่าวเว็บไซต์อัตโนมัติ (Auto-Crawl Schedule)</div>
+                <div id="kb-autocrawl-meta" class="meta">สถานะ: ปิดการดึงอัตโนมัติตามเวลา</div>
+              </div>
+              <div class="crawl-schedule-controls">
+                <label class="switch" title="เปิด/ปิด Auto-Crawl ตามเวลา">
+                  <input type="checkbox" id="chk-auto-crawl">
+                  <span class="slider"></span>
+                </label>
+                <select id="sel-crawl-interval" aria-label="ความถี่การดึงข่าวอัตโนมัติ">
+                  <option value="6">ทุก 6 ชั่วโมง</option>
+                  <option value="12">ทุก 12 ชั่วโมง</option>
+                  <option value="24" selected>ทุกวัน (24 ชั่วโมง)</option>
+                  <option value="168">ทุกสัปดาห์ (7 วัน)</option>
+                </select>
+                <button type="button" id="btn-save-autocrawl" class="btn-secondary">บันทึกตารางเวลา</button>
+              </div>
+            </div>
           </div>
 
           <div class="kb-table-wrap">
@@ -156,7 +183,7 @@
           <div class="kb-card">
             <div class="kb-card-title">ไฟล์แนบ PDF ที่ติดสิทธิ์ robots.txt (ไม่สามารถดึงอัตโนมัติได้)</div>
             <div class="meta">
-              ไฟล์ด้านล่างนี้อยู่ใต้พาธ <code>/files/</code> ซึ่ง <code>robots.txt</code> ของเว็บไซต์ไม่อนุญาตให้บอทดึงโดยตรง
+              ไฟล์ด้านล่างนี้อยู่ใต้พาธซึ่ง robots.txt ของเว็บไซต์ไม่อนุญาตให้บอทดึงโดยตรง
               ผู้ดูแลระบบสามารถคลิก <strong>"ดาวน์โหลด PDF"</strong> ลงเครื่อง แล้วนำไปอัปโหลดที่แท็บ <strong>"ไฟล์ที่อัปโหลด"</strong> เพื่อให้ระบบสกัดข้อความด้วย OCR ได้ทันที
             </div>
           </div>
@@ -177,15 +204,9 @@
       </div>
     </main>
 
-    <!-- หน้าตั้งค่าระบบรวมศูนย์ (Settings: แบ่งเป็น 3 แท็บ คือ Connections, Models & RAG, Users) -->
+    <!-- หน้าตั้งค่าระบบรวมศูนย์ (Settings: Connections / Models / Users) -->
     <main id="settings-view" hidden>
-      <!-- <header class="top-bar">
-        <button type="button" class="sidebar-toggle" title="แสดง/ซ่อนเมนูด้านซ้าย">☰</button>
-        <span>⚙️ Settings (ตั้งค่าระบบและผู้ใช้งาน)</span>
-      </header> -->
-
       <div class="kb-body">
-        <!-- แถบเมนูย่อยในหน้า Settings ตามภาพที่ 2 และ 3 -->
         <div class="kb-toolbar">
           <div class="kb-tabs" role="tablist">
             <button type="button" class="kb-tab st-main-tab active" data-st-tab="connections">
@@ -203,7 +224,7 @@
         <div id="st-msg" class="error" role="alert"></div>
         <div id="st-ok" class="ok-banner" hidden></div>
 
-        <!-- แท็บ Settings ที่ 1: Connections (ตามภาพ Connection.png) -->
+        <!-- แท็บ Settings ที่ 1: Connections -->
         <section id="st-panel-connections" class="kb-panel">
           <div class="conn-card">
             <div class="conn-header">
@@ -234,11 +255,11 @@
               <div class="st-row">
                 <label for="st-llm-provider">ผู้ให้บริการหลัก (Active LLM Provider)</label>
                 <select id="st-llm-provider">
-                  <option value="matcha">matcha — NT AI Gateway (aigateway.ntictsolution.com)</option>
-                  <option value="openrouter">openrouter — OpenRouter.ai (Claude / GPT / DeepSeek / Qwen)</option>
+                  <option value="matcha">matcha — NT AI Gateway</option>
+                  <option value="openrouter">openrouter — OpenRouter (Claude / GPT / DeepSeek / Qwen)</option>
                   <option value="groq">groq — Groq Cloud</option>
                   <option value="gemini">gemini — Google Gemini API</option>
-                  <option value="custom">custom — Custom / Ollama API Gateway</option>
+                  <option value="custom">custom — Custom / Local API Gateway</option>
                 </select>
               </div>
 
@@ -271,7 +292,7 @@
 
               <div class="st-row" data-llm-box="custom" hidden>
                 <label for="st-custom-url">Base URL ของ Custom API Gateway</label>
-                <input id="st-custom-url" type="url" placeholder="http://localhost:11434/v1">
+                <input id="st-custom-url" type="url" placeholder="ระบุ Base URL ของ Gateway">
               </div>
               <div class="st-row" data-llm-box="custom" hidden>
                 <label for="st-custom-model">ชื่อโมเดลบน Custom Gateway</label>
@@ -286,7 +307,7 @@
 
             <div class="kb-card">
               <div class="st-head-between">
-                <span class="kb-card-title">2. Embedding &amp; การแบ่งชิ้นข้อความ (Chunking)</span>
+                <span class="kb-card-title">2. Embedding, Hybrid Search &amp; การแบ่งชิ้นข้อความ (Chunking)</span>
                 <div class="st-btn-group">
                   <button type="button" id="st-test-emb-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ Embedding</button>
                   <button type="button" id="st-preset-btn" class="btn-secondary">ใช้ค่าแนะนำ (500 / 50 / 5)</button>
@@ -344,9 +365,24 @@
                   <input id="st-top-k" type="number" min="1" max="20" required>
                 </div>
               </div>
+
               <div class="st-row">
                 <label for="st-max-dist">เกณฑ์กรองระยะห่าง (KB_MAX_DISTANCE: แนะนำ 0.67)</label>
                 <input id="st-max-dist" type="number" step="0.01" min="0.05" max="2.0" required>
+              </div>
+
+              <div class="st-row">
+                <label for="st-search-mode">โหมดการค้นหาคลังความรู้ (Hybrid Search: Keyword + Vector)</label>
+                <select id="st-search-mode">
+                  <option value="hybrid">hybrid — ผสมผสาน Vector + Keyword/BM25 (แม่นยำทั้งความหมายและรหัสเอกสาร เช่น ภก.2.1)</option>
+                  <option value="vector">vector — ค้นหาด้วยความหมายเวกเตอร์อย่างเดียว (Semantic Vector Only)</option>
+                  <option value="keyword">keyword — ค้นหาคำตรงตัวและเลขที่ประกาศอย่างเดียว (Exact / Keyword Only)</option>
+                </select>
+              </div>
+
+              <div class="st-row" id="st-hybrid-alpha-box">
+                <label for="st-hybrid-alpha">สัดส่วนน้ำหนัก Vector ในโหมด Hybrid (0.00 - 1.00, แนะนำ 0.65 = Vector 65% + Keyword 35%)</label>
+                <input id="st-hybrid-alpha" type="number" step="0.05" min="0" max="1" value="0.65">
               </div>
             </div>
 
@@ -370,17 +406,17 @@
               </div>
               <div class="st-row">
                 <label for="st-search-domains">จำกัดโดเมนเวลาค้นเว็บ (คั่นด้วยจุลภาค, เว้นว่าง = ค้นได้ทุกเว็บ)</label>
-                <input id="st-search-domains" type="text" placeholder="เช่น go.th, or.th, phuket-vichit.go.th">
+                <input id="st-search-domains" type="text" placeholder="เช่น go.th, or.th">
               </div>
               <div class="st-row">
                 <label for="st-crawl-domains">โดเมนที่อนุญาตให้ Crawler ดึงประกาศ (คั่นด้วยจุลภาค)</label>
-                <input id="st-crawl-domains" type="text" placeholder="www.phuket-vichit.go.th">
+                <input id="st-crawl-domains" type="text" placeholder="ระบุโดเมนที่อนุญาตให้ดึงข้อมูล">
               </div>
 
               <div class="st-probe-box">
                 <label for="st-probe-url">ตรวจสอบเว็บไซต์เพิ่มเติม (อ่านและบันทึกไฟล์ robots.txt + ตรวจลิงก์ PDF)</label>
                 <div class="kb-upload">
-                  <input id="st-probe-url" type="url" value="https://www.phuket-vichit.go.th/news" placeholder="https://example.go.th/news">
+                  <input id="st-probe-url" type="url" placeholder="ระบุ URL หน้าประกาศที่ต้องการตรวจสอบ">
                   <button type="button" id="st-probe-btn" class="btn-secondary">🔍 ตรวจสอบโดเมน</button>
                 </div>
                 <div id="st-probe-res" class="st-probe-res" hidden></div>
@@ -399,8 +435,34 @@
           </div>
         </section>
 
-        <!-- แท็บ Settings ที่ 3: Users Management (ตามภาพ Users.png) -->
+        <!-- แท็บ Settings ที่ 3: Users Management & RBAC Policy -->
         <section id="st-panel-users" class="kb-panel" hidden>
+          <div class="conn-card">
+            <div class="conn-title">นโยบายการสมัครสมาชิกและสิทธิ์คลังความรู้ (Signup &amp; RBAC)</div>
+            <div class="conn-list">
+              <div class="conn-row">
+                <div>
+                  <div class="conn-url">เปิดรับสมัครสมาชิกสาธารณะ (Allow Public Sign-up)</div>
+                  <div class="conn-meta">เมื่อปิด จะซ่อนแท็บ "สมัครสมาชิก" บนหน้าเข้าสู่ระบบ ให้เฉพาะ Admin เพิ่มบัญชีผ่านเมนู Users เท่านั้น</div>
+                </div>
+                <label class="switch" title="เปิด/ปิดรับสมัครสมาชิกเองบนหน้าเว็บ">
+                  <input type="checkbox" id="chk-allow-signup" checked>
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="conn-row">
+                <div>
+                  <div class="conn-url">จำกัดสิทธิ์อัปโหลดและลบคลังเอกสารกลางเฉพาะ Admin</div>
+                  <div class="conn-meta">เมื่อเปิด บัญชีระดับ User จะค้นหาและถามตอบจากเอกสารได้ แต่ไม่สามารถอัปโหลดไฟล์ใหม่หรือลบเอกสารกลางได้</div>
+                </div>
+                <label class="switch" title="จำกัดสิทธิ์อัปโหลด/ลบคลังเอกสารกลางเฉพาะ Admin">
+                  <input type="checkbox" id="chk-kb-admin-only" checked>
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
           <div class="users-toolbar">
             <div class="users-overview-title">Overview <span id="users-count-num" class="users-count">0</span></div>
             <div class="users-actions-right">
@@ -430,7 +492,7 @@
     </main>
   </div>
 
-  <!-- Modal ป๊อปอัปที่ 1: Edit Connection (ตามภาพ Connection.png) -->
+  <!-- Modal ป๊อปอัปที่ 1: Edit Connection -->
   <div id="modal-conn" class="modal-backdrop" hidden>
     <form id="form-conn" class="modal-dialog">
       <div class="modal-head">
@@ -444,7 +506,7 @@
       </div>
       <div class="st-row">
         <label for="conn-url">URL</label>
-        <input id="conn-url" type="url" placeholder="https://aigateway.ntictsolution.com/v1">
+        <input id="conn-url" type="url" placeholder="ระบุ API Base URL">
       </div>
       <div class="st-row">
         <label for="conn-key">Auth (Bearer Token / API Key)</label>
@@ -464,7 +526,7 @@
     </form>
   </div>
 
-  <!-- Modal ป๊อปอัปที่ 2: Edit / Add User (ตามภาพ Users.png) -->
+  <!-- Modal ป๊อปอัปที่ 2: Edit / Add User -->
   <div id="modal-user" class="modal-backdrop" hidden>
     <form id="form-user" class="modal-dialog">
       <div class="modal-head">
@@ -510,6 +572,25 @@
       </div>
     </form>
   </div>
-  <script src="/static/app.js?v=6"></script>
+
+  <!-- Modal ป๊อปอัปที่ 3: In-page Dialog แทน alert / confirm / prompt -->
+  <div id="modal-generic" class="modal-backdrop" hidden>
+    <form id="form-generic" class="modal-dialog">
+      <div class="modal-head">
+        <span id="generic-title">แจ้งเตือน</span>
+        <button type="button" id="generic-close" class="modal-close">✕</button>
+      </div>
+      <div id="generic-message" class="dialog-body-text"></div>
+      <div id="generic-input-wrap" class="st-row" hidden>
+        <input id="generic-input" type="text">
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="generic-cancel" class="btn-secondary">ยกเลิก</button>
+        <button type="submit" id="generic-ok" class="primary">ตกลง</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="/static/app.js"></script>
 </body>
 </html>

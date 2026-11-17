@@ -1,23 +1,36 @@
-"""web.py - ระบบสมาชิก + แชทหลายห้อง สำหรับหน้าเว็บ (ใช้ Agent ตัวเดียวกับ /chat)"""
+"""web.py - ระบบสมาชิก (ชื่อ-นามสกุล + ตรวจอีเมลซ้ำ + อนุมัติผ่านอีเมล) + แชท Streaming SSE + Hybrid/RBAC/Auto-Crawl"""
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
-import re
+from pathlib import Path
+from typing import AsyncGenerator
 
-from fastapi import File, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from db import (
+    db,
+    delete_doc_from_fts,
+    email_exists,
+    ensure_phase2_columns,
+    get_admin_notification_emails,
+    get_extended_settings,
+    index_chunks_to_fts,
+    save_extended_settings,
+    send_system_email,
+)
 from extract import ALLOWED, OLD_OFFICE, ExtractError
 from knowledge import UploadTooLarge, clean_filename
-from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
-from db import db
 from providers import get_env
 
 log = logging.getLogger("agent-api")
@@ -26,25 +39,126 @@ COOKIE = "session"
 SESSION_SECONDS = 14 * 86400
 USERNAME_PATTERN = r"^[A-Za-z0-9_.-]{3,32}$"
 CHAT_ID_PATTERN = r"^[0-9a-f]{32}$"
+EMAIL_SIMPLE_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DEFAULT_TITLE = "แชทใหม่"
 PAGE_HEADERS = {
-    # อนุญาตเฉพาะสคริปต์/สไตล์จากเซิร์ฟเวอร์เราเอง ลดความเสียหายถ้ามี XSS หลุด
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
 }
 
 router = APIRouter(prefix="/web")
 pages = APIRouter()
 
+_auto_crawl_started = False
+_auto_crawl_lock = threading.Lock()
+
+
 # ---------------------------------------------------------------
-# รหัสผ่าน (scrypt ในไลบรารีมาตรฐาน ไม่ต้องติดตั้งเพิ่ม)
+# ตัวตั้งเวลา Auto-Crawl อัตโนมัติ (Background Daemon)
+# ---------------------------------------------------------------
+def ensure_auto_crawl_daemon(app) -> None:
+    global _auto_crawl_started
+    if _auto_crawl_started:
+        return
+    with _auto_crawl_lock:
+        if _auto_crawl_started:
+            return
+        _auto_crawl_started = True
+
+        def _loop() -> None:
+            while True:
+                time.sleep(60)
+                try:
+                    kb = getattr(app.state, "kb", None)
+                    if kb is None:
+                        continue
+                    ext = get_extended_settings()
+                    if not ext.get("auto_crawl_enabled"):
+                        continue
+                    now_ts = int(time.time())
+                    interval_sec = max(1, int(ext.get("auto_crawl_interval_hours") or 24)) * 3600
+                    next_run = int(ext.get("auto_crawl_next_run") or 0)
+                    if now_ts < next_run:
+                        continue
+
+                    crawl_state = kb.get_crawl_state() or {}
+                    if (crawl_state.get("status") or {}).get("state") == "running":
+                        continue
+
+                    view = kb.get_settings_view() or {}
+                    domains = view.get("crawl_domains") or ["https://www.phuket-vichit.go.th"]
+                    admin_id = 1
+                    try:
+                        with db() as c:
+                            r = c.execute("SELECT id FROM users WHERE is_admin = 1 ORDER BY id ASC LIMIT 1").fetchone()
+                            if r:
+                                admin_id = r["id"]
+                    except Exception:
+                        pass
+
+                    for dom in domains:
+                        dom_clean = dom.strip()
+                        if not dom_clean:
+                            continue
+                        base_url = dom_clean if dom_clean.startswith("http") else f"https://{dom_clean}"
+                        kb.run_crawl(owner_id=admin_id, base_url=base_url)
+
+                    done_ts = int(time.time())
+                    save_extended_settings(
+                        {
+                            "auto_crawl_last_run": done_ts,
+                            "auto_crawl_next_run": done_ts + interval_sec,
+                        }
+                    )
+                    _sync_fts_from_kb(kb)
+                except Exception as err:
+                    log.warning("auto_crawl_daemon_error", extra={"fields": {"err": str(err)}})
+
+        threading.Thread(target=_loop, daemon=True, name="auto-crawl-scheduler").start()
+
+
+def _sync_fts_from_kb(kb) -> None:
+    try:
+        col = getattr(kb, "_col", None) or getattr(kb, "_collection", None) or getattr(kb, "collection", None)
+        if col is None and hasattr(kb, "_open"):
+            col = kb._open()
+        if col is None or not hasattr(col, "get"):
+            return
+        data = col.get(include=["documents", "metadatas"])
+        ids = data.get("ids") or []
+        docs = data.get("documents") or []
+        metas = data.get("metadatas") or []
+        by_doc: dict[str, dict] = {}
+        for cid, txt, meta in zip(ids, docs, metas):
+            m = meta or {}
+            did = str(m.get("doc_id") or m.get("document_id") or "kb")
+            fname = str(m.get("filename") or m.get("source") or "เอกสาร")
+            surl = m.get("source_url") or m.get("url") or ""
+            by_doc.setdefault(did, {"filename": fname, "source_url": surl, "chunks": []})
+            by_doc[did]["chunks"].append(
+                {
+                    "chunk_id": cid,
+                    "page": m.get("page"),
+                    "text": txt or "",
+                }
+            )
+        for did, info in by_doc.items():
+            index_chunks_to_fts(did, info["filename"], info["chunks"], source_url=info["source_url"])
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------
+# รหัสผ่าน (scrypt)
 # ---------------------------------------------------------------
 def _scrypt(password: str, salt: bytes) -> bytes:
     return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
 
+
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
     return f"scrypt${salt.hex()}${_scrypt(password, salt).hex()}"
+
 
 def verify_password(password: str, stored: str) -> bool:
     try:
@@ -54,13 +168,16 @@ def verify_password(password: str, stored: str) -> bool:
         return False
     return hmac.compare_digest(calc.hex(), hash_hex)
 
-_DUMMY_HASH = hash_password("dummy-password")  # ใช้เมื่อไม่พบชื่อผู้ใช้ เพื่อให้เวลาตอบใกล้เคียงกัน
+
+_DUMMY_HASH = hash_password("dummy-password")
+
 
 # ---------------------------------------------------------------
-# การล็อกอิน (cookie เก็บโทเคนสุ่ม ในฐานข้อมูลเก็บเฉพาะค่า hash ของโทเคน)
+# การล็อกอิน, ตรวจอีเมลซ้ำ & อนุมัติสมาชิกผ่านอีเมล
 # ---------------------------------------------------------------
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
 
 def _start_session(response: Response, user_id: int) -> None:
     token = secrets.token_urlsafe(32)
@@ -73,16 +190,22 @@ def _start_session(response: Response, user_id: int) -> None:
         COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="lax",
         secure=(get_env("COOKIE_SECURE", "false") or "false").lower() == "true")
 
+
 def current_user(request: Request) -> dict:
+    ensure_auto_crawl_daemon(request.app)
+    ensure_phase2_columns()
     token = request.cookies.get(COOKIE)
     if token:
         now = time.time()
         with db() as c:
             row = c.execute(
-                "SELECT u.id, u.username, u.is_admin FROM login_sessions s "
+                "SELECT u.id, u.username, COALESCE(u.first_name, '') AS first_name, "
+                "COALESCE(u.last_name, '') AS last_name, u.is_admin, "
+                "COALESCE(u.is_approved, 1) AS is_approved "
+                "FROM login_sessions s "
                 "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
                 (_token_hash(token), now)).fetchone()
-            if row:
+            if row and (row["is_approved"] or row["is_admin"]):
                 try:
                     c.execute("UPDATE users SET last_active = ? WHERE id = ?", (now, row["id"]))
                 except sqlite3.Error:
@@ -91,23 +214,28 @@ def current_user(request: Request) -> dict:
     raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
 
 
+def _format_full_name(first_name: str | None, last_name: str | None) -> str:
+    return f"{(first_name or '').strip()} {(last_name or '').strip()}".strip()
+
 
 def _public(row) -> dict:
-    return {"id": row["id"], "username": row["username"], "is_admin": bool(row["is_admin"])}
+    ext = get_extended_settings()
+    fname = row["first_name"] if "first_name" in row.keys() else ""
+    lname = row["last_name"] if "last_name" in row.keys() else ""
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "first_name": fname or "",
+        "last_name": lname or "",
+        "full_name": _format_full_name(fname, lname),
+        "is_admin": bool(row["is_admin"]),
+        "allow_registration": ext["allow_registration"],
+        "kb_admin_only": ext["kb_admin_only"],
+        "require_admin_approval": ext["require_admin_approval"],
+    }
 
-# def _throttle(request: Request) -> None:
-#     ip = request.client.host if request.client else "unknown"
-#     wait = request.app.state.auth_limiter.check(ip)
-#     if wait:
-#         raise HTTPException(status_code=429, detail="ลองบ่อยเกินไป กรุณารอสักครู่",
-#                             headers={"Retry-After": str(wait)})
 
 def _client_ip(request: Request) -> str:
-    """
-    คืน IP ของผู้ใช้จริง:
-    - ถ้าตั้ง TRUST_PROXY=true (เช่น รันหลัง Nginx / Cloudflare / Docker Proxy) จะอ่านจาก X-Forwarded-For หรือ X-Real-IP
-    - ถ้าไม่ได้ตั้ง จะใช้ request.client.host โดยตรงเพื่อป้องกันการปลอมแปลง Header
-    """
     if (get_env("TRUST_PROXY", "false") or "false").strip().lower() in ("1", "true", "yes", "on"):
         xff = request.headers.get("x-forwarded-for", "")
         if xff:
@@ -128,47 +256,252 @@ def _throttle(request: Request) -> None:
                             headers={"Retry-After": str(wait)})
 
 
+class EmailCheckRequest(BaseModel):
+    email: str = Field(default="", max_length=120)
+
+
 class RegisterRequest(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN)
+    first_name: str = Field(default="", max_length=80)
+    last_name: str = Field(default="", max_length=80)
+    email: str = Field(default="", max_length=120)
     password: str = Field(min_length=8, max_length=128)
+
 
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
 
+
+@router.get("/auth-config")
+def auth_config(request: Request) -> dict:
+    ensure_auto_crawl_daemon(request.app)
+    ensure_phase2_columns()
+    ext = get_extended_settings()
+    with db() as c:
+        user_count = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    allow_reg = True if user_count == 0 else bool(ext["allow_registration"])
+    return {
+        "allow_registration": allow_reg,
+        "kb_admin_only": bool(ext["kb_admin_only"]),
+        "require_admin_approval": False if user_count == 0 else bool(ext["require_admin_approval"]),
+    }
+
+
+@router.post("/auth/check-email")
+def check_email_duplicate(body: EmailCheckRequest, request: Request) -> dict:
+    """ตรวจสอบอีเมลซ้ำจากหน้าสมัครสมาชิกก่อนกดส่งคำขอให้ Admin"""
+    _throttle(request)
+    ensure_phase2_columns()
+    clean_email = body.email.strip().lower()
+    if not clean_email:
+        return {"exists": False, "available": True}
+    if not EMAIL_SIMPLE_RE.match(clean_email):
+        raise HTTPException(status_code=422, detail="รูปแบบอีเมลไม่ถูกต้อง")
+    dup = email_exists(clean_email)
+    return {
+        "exists": dup,
+        "available": not dup,
+        "detail": "อีเมลนี้ถูกใช้สมัครสมาชิกไปแล้ว กรุณาใช้อีเมลอื่น" if dup else "",
+    }
+
+
 @router.post("/register")
 def register(body: RegisterRequest, request: Request, response: Response) -> dict:
     _throttle(request)
-    if (get_env("ALLOW_REGISTRATION", "true") or "true").lower() != "true":
-        raise HTTPException(status_code=403, detail="ปิดรับสมาชิกใหม่")
-    pw_hash = hash_password(body.password)
-    try:
-        with db() as c:
-            # ผู้ใช้คนแรกของระบบเป็น admin (คำนวณในคำสั่งเดียวกัน กันสมัครพร้อมกันแล้วได้ admin สองคน)
+    ensure_phase2_columns()
+    ext = get_extended_settings()
+
+    clean_first = body.first_name.strip()
+    clean_last = body.last_name.strip()
+    clean_email = body.email.strip().lower()
+
+    with db() as c:
+        user_count = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        has_users = user_count > 0
+        if has_users and not ext["allow_registration"]:
+            raise HTTPException(status_code=403, detail="ปิดรับสมาชิกใหม่ กรุณาติดต่อผู้ดูแลระบบ")
+
+        # 1) ตรวจชื่อผู้ใช้ซ้ำก่อน
+        dup_user = c.execute(
+            "SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+            (body.username.strip(),),
+        ).fetchone()
+        if dup_user:
+            raise HTTPException(status_code=409, detail="ชื่อผู้ใช้นี้ถูกใช้แล้ว กรุณาใช้ชื่อผู้ใช้อื่น")
+
+        is_first_admin = not has_users
+        require_approval = bool(ext.get("require_admin_approval", True)) and not is_first_admin
+
+        # 2) ตรวจรูปแบบอีเมล และตรวจอีเมลซ้ำก่อนบันทึกและก่อนส่งเมลแจ้ง Admin
+        if require_approval and not clean_email:
+            raise HTTPException(status_code=422, detail="กรุณาระบุอีเมลเพื่อรับแจ้งผลการอนุมัติจากผู้ดูแลระบบ")
+        if clean_email and not EMAIL_SIMPLE_RE.match(clean_email):
+            raise HTTPException(status_code=422, detail="รูปแบบอีเมลไม่ถูกต้อง")
+        if clean_email and email_exists(clean_email, conn=c):
+            raise HTTPException(
+                status_code=409,
+                detail="อีเมลนี้ถูกใช้สมัครสมาชิกไปแล้ว กรุณาใช้อีเมลอื่น หรือเข้าสู่ระบบด้วยบัญชีเดิม",
+            )
+
+        is_approved = 0 if require_approval else 1
+        approval_token = secrets.token_urlsafe(24) if require_approval else None
+        pw_hash = hash_password(body.password)
+
+        try:
             cur = c.execute(
-                "INSERT INTO users (username, password_hash, is_admin, created_at) "
-                "SELECT ?, ?, (SELECT COUNT(*) = 0 FROM users), ?",
-                (body.username, pw_hash, time.time()))
-            row = c.execute("SELECT id, username, is_admin FROM users WHERE id = ?",
-                            (cur.lastrowid,)).fetchone()
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=409, detail="ชื่อผู้ใช้นี้ถูกใช้แล้ว")
+                "INSERT INTO users (username, first_name, last_name, email, password_hash, "
+                "is_admin, is_approved, approval_token, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    body.username.strip(),
+                    clean_first,
+                    clean_last,
+                    clean_email,
+                    pw_hash,
+                    int(is_first_admin),
+                    is_approved,
+                    approval_token,
+                    time.time(),
+                ),
+            )
+            row = c.execute(
+                "SELECT id, username, COALESCE(first_name, '') AS first_name, "
+                "COALESCE(last_name, '') AS last_name, email, is_admin, is_approved "
+                "FROM users WHERE id = ?",
+                (cur.lastrowid,),
+            ).fetchone()
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้สมัครไปแล้ว")
+
+    base_url = str(request.base_url).rstrip("/")
+    full_name_str = _format_full_name(clean_first, clean_last) or "-"
+
+    # 3) ส่งอีเมลแจ้งเตือน Admin เมื่อตรวจสอบผ่านทุกเงื่อนไขแล้วเท่านั้น
+    if not is_first_admin:
+        approve_url = f"{base_url}/web/users/approve-link?token={approval_token}" if require_approval else f"{base_url}/"
+
+        def _notify_signup_emails():
+            if require_approval and clean_email:
+                send_system_email(
+                    clean_email,
+                    "[AI Agent] ได้รับคำขอสมัครสมาชิกของคุณแล้ว (รอผู้ดูแลระบบอนุมัติ)",
+                    f"สวัสดีคุณ {full_name_str if full_name_str != '-' else body.username},\n\n"
+                    f"ระบบได้รับคำขอสมัครสมาชิกของคุณ (ชื่อผู้ใช้: {body.username}) เรียบร้อยแล้ว\n"
+                    f"ขณะนี้กำลังรอผู้ดูแลระบบ (Admin) ตรวจสอบและอนุมัติสิทธิ์การใช้งาน\n"
+                    f"เมื่อได้รับการอนุมัติแล้ว ระบบจะส่งอีเมลแจ้งให้คุณทราบทันทีครับ",
+                )
+
+            admin_emails = get_admin_notification_emails()
+            for adm_mail in admin_emails:
+                if require_approval:
+                    send_system_email(
+                        adm_mail,
+                        f"[AI Agent] แจ้งเตือนผู้สมัครใช้งานใหม่ (รออนุมัติ): {body.username}",
+                        f"มีผู้สมัครสมาชิกใหม่รออนุมัติเข้าใช้งานระบบ AI Agent:\n"
+                        f"- ชื่อผู้ใช้ (Username): {body.username}\n"
+                        f"- ชื่อ-นามสกุล: {full_name_str}\n"
+                        f"- อีเมล: {clean_email or '-'}\n"
+                        f"- สถานะ: รอผู้ดูแลระบบอนุมัติ\n\n"
+                        f"คลิกลิงก์ด้านล่างเพื่ออนุมัติทันที:\n{approve_url}\n\n"
+                        f"หรือเข้าเมนู Settings -> Users บนหน้าเว็บเพื่อกดปุ่ม '✓ อนุมัติ'",
+                    )
+                else:
+                    send_system_email(
+                        adm_mail,
+                        f"[AI Agent] แจ้งเตือนผู้สมัครสมาชิกใหม่: {body.username}",
+                        f"มีผู้สมัครสมาชิกใหม่เข้าใช้งานระบบ AI Agent:\n"
+                        f"- ชื่อผู้ใช้ (Username): {body.username}\n"
+                        f"- ชื่อ-นามสกุล: {full_name_str}\n"
+                        f"- อีเมล: {clean_email or '-'}\n"
+                        f"- สถานะ: อนุมัติอัตโนมัติ\n",
+                    )
+
+        threading.Thread(target=_notify_signup_emails, daemon=True, name="signup-email").start()
+
+    if require_approval:
+        return {
+            "pending_approval": True,
+            "message": "ส่งคำขอสมัครสมาชิกเรียบร้อยแล้ว ระบบได้แจ้งเตือนผู้ดูแลระบบ (Admin) เพื่อพิจารณาอนุมัติแล้ว",
+        }
+
     _start_session(response, row["id"])
     return _public(row)
+
 
 @router.post("/login")
 def login(body: LoginRequest, request: Request, response: Response) -> dict:
     _throttle(request)
+    ensure_phase2_columns()
     with db() as c:
-        row = c.execute("SELECT id, username, is_admin, password_hash FROM users WHERE username = ?",
-                        (body.username,)).fetchone()
+        row = c.execute(
+            "SELECT id, username, COALESCE(first_name, '') AS first_name, "
+            "COALESCE(last_name, '') AS last_name, is_admin, "
+            "COALESCE(is_approved, 1) AS is_approved, password_hash "
+            "FROM users WHERE username = ?",
+            (body.username,),
+        ).fetchone()
     ok = verify_password(body.password, row["password_hash"] if row else _DUMMY_HASH)
-    if not row or not ok:
-        # log.warning("login_failed", extra={"fields": {"ip": request.client.host if request.client else ""}})
-        log.warning("login_failed", extra={"fields": {"ip": _client_ip(request)}})
-        raise HTTPException(status_code=401, detail="ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง")
+    if not row:
+        log.warning("login_user_not_found", extra={"fields": {"ip": _client_ip(request)}})
+        raise HTTPException(status_code=401, detail="ไม่พบบัญชีผู้ใช้นี้ในระบบ กรุณาตรวจสอบชื่อผู้ใช้หรือสมัครสมาชิก")
+    if not ok:
+        log.warning("login_wrong_password", extra={"fields": {"ip": _client_ip(request)}})
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง")
+
+    if not row["is_approved"] and not row["is_admin"]:
+        raise HTTPException(
+            status_code=403,
+            detail="บัญชีของคุณอยู่ระหว่างรอผู้ดูแลระบบ (Admin) อนุมัติ กรุณาตรวจสอบอีเมลเมื่อได้รับการอนุมัติ",
+        )
     _start_session(response, row["id"])
     return _public(row)
+
+
+@router.get("/users/approve-link", response_class=HTMLResponse)
+def approve_user_via_email_link(token: str, request: Request):
+    """ลิงก์จากอีเมลของ Admin เพื่อคลิกอนุมัติผู้ใช้ได้ทันทีโดยใช้โทเคนสุ่ม"""
+    ensure_phase2_columns()
+    if not token or len(token) < 16:
+        raise HTTPException(status_code=400, detail="ลิงก์อนุมัติไม่ถูกต้อง")
+
+    with db() as c:
+        target = c.execute(
+            "SELECT id, username, COALESCE(first_name, '') AS first_name, "
+            "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email "
+            "FROM users WHERE approval_token = ?",
+            (token,),
+        ).fetchone()
+        if not target:
+            return HTMLResponse(
+                "<!doctype html><html lang='th'><meta charset='utf-8'><body style='font-family:sans-serif;padding:40px;text-align:center'>"
+                "<h3>ไม่พบรายการรออนุมัติ หรือบัญชีนี้ได้รับการอนุมัติไปแล้ว</h3>"
+                "<p><a href='/'>กลับเข้าสู่หน้าหลัก AI Agent</a></p></body></html>"
+            )
+        c.execute("UPDATE users SET is_approved = 1, approval_token = NULL WHERE id = ?", (target["id"],))
+
+    base_url = str(request.base_url).rstrip("/")
+    disp_name = _format_full_name(target["first_name"], target["last_name"]) or target["username"]
+    if target["email"]:
+        threading.Thread(
+            target=send_system_email,
+            args=(
+                target["email"],
+                "[AI Agent] บัญชีผู้ใช้งานของคุณได้รับการอนุมัติแล้ว",
+                f"สวัสดีคุณ {disp_name},\n\n"
+                f"ผู้ดูแลระบบได้อนุมัติบัญชีผู้ใช้งาน ({target['username']}) ของคุณเรียบร้อยแล้ว\n"
+                f"คุณสามารถเข้าสู่ระบบได้ที่: {base_url}\n",
+            ),
+            daemon=True,
+        ).start()
+
+    return HTMLResponse(
+        f"<!doctype html><html lang='th'><meta charset='utf-8'><body style='font-family:sans-serif;padding:40px;text-align:center'>"
+        f"<h2 style='color:#15803d'>✓ อนุมัติผู้ใช้ '{target['username']}' ({disp_name}) เรียบร้อยแล้ว</h2>"
+        f"<p>ระบบได้เปิดสิทธิ์เข้าใช้งานและส่งอีเมลแจ้งผู้ใช้งานแล้ว</p>"
+        f"<p><a href='/'>กลับไปหน้าใช้งาน AI Agent</a></p></body></html>"
+    )
+
 
 @router.post("/logout")
 def logout(request: Request, response: Response) -> dict:
@@ -179,15 +512,31 @@ def logout(request: Request, response: Response) -> dict:
     response.delete_cookie(COOKIE)
     return {"ok": True}
 
+
 @router.get("/me")
 def me(user: dict = Depends(current_user)) -> dict:
-    return {"id": user["id"], "username": user["username"], "is_admin": bool(user["is_admin"])}
+    ext = get_extended_settings()
+    fname = user.get("first_name") or ""
+    lname = user.get("last_name") or ""
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "first_name": fname,
+        "last_name": lname,
+        "full_name": _format_full_name(fname, lname),
+        "is_admin": bool(user["is_admin"]),
+        "allow_registration": ext["allow_registration"],
+        "kb_admin_only": ext["kb_admin_only"],
+        "require_admin_approval": ext["require_admin_approval"],
+    }
+
 
 # ---------------------------------------------------------------
-# แชท (ทุกคำสั่งตรวจว่าแชทเป็นของผู้ใช้คนนั้น ไม่เช่นนั้นตอบ 404)
+# แชท + Streaming SSE
 # ---------------------------------------------------------------
 def _thread(chat_id: str) -> str:
-    return f"webchat/{chat_id}"  # "/" ไม่อยู่ในชื่อ client ของ API จึงไม่ชนกับ session ของ /chat
+    return f"webchat/{chat_id}"
+
 
 def _own_chat(conn, chat_id: str, user_id: int):
     row = conn.execute("SELECT id, title FROM chats WHERE id = ? AND user_id = ?",
@@ -196,12 +545,26 @@ def _own_chat(conn, chat_id: str, user_id: int):
         raise HTTPException(status_code=404, detail="ไม่พบแชทนี้")
     return row
 
+
+def _agent_to_route(agent_str: str, tools_list: list[str]) -> str:
+    if "query_table" in tools_list or "list_tables" in tools_list:
+        return "sql"
+    if "research" in agent_str or "web_search" in tools_list:
+        return "web"
+    if "knowledge" in agent_str or "search_knowledge" in tools_list:
+        return "kb-hybrid" if get_extended_settings().get("search_mode") == "hybrid" else "kb"
+    return agent_str or "direct"
+
+
 class SendRequest(BaseModel):
     chat_id: str | None = Field(default=None, pattern=CHAT_ID_PATTERN)
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(min_length=1, max_length=4000)
+    allow_web: bool = False
+
 
 class RenameRequest(BaseModel):
     title: str = Field(min_length=1, max_length=80)
+
 
 @router.get("/chats")
 def list_chats(user: dict = Depends(current_user)) -> list[dict]:
@@ -210,18 +573,42 @@ def list_chats(user: dict = Depends(current_user)) -> list[dict]:
                          "ORDER BY updated_at DESC", (user["id"],)).fetchall()
     return [dict(r) for r in rows]
 
+
 @router.get("/chats/{chat_id}/messages")
 def chat_messages(chat_id: str, user: dict = Depends(current_user)) -> list[dict]:
     if not (len(chat_id) == 32 and all(ch in "0123456789abcdef" for ch in chat_id)):
         raise HTTPException(status_code=404, detail="ไม่พบแชทนี้")
     with db() as c:
         _own_chat(c, chat_id, user["id"])
-        rows = c.execute("SELECT role, content, agent, tools, ask_web, created_at "
-                 "FROM messages WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
-    return [{"role": r["role"], "content": r["content"], "agent": r["agent"] or "",
-             "tools": json.loads(r["tools"] or "[]"),
-             "ask_web": bool(r["ask_web"])} for r in rows]     # ← เพิ่ม
-            
+        rows = c.execute(
+            "SELECT role, content, agent, tools, ask_web, "
+            "COALESCE(sources, '[]') AS sources, COALESCE(stopped, 0) AS stopped, created_at "
+            "FROM messages WHERE chat_id = ? ORDER BY id",
+            (chat_id,),
+        ).fetchall()
+    out = []
+    for r in rows:
+        tools_list = json.loads(r["tools"] or "[]")
+        agent_val = r["agent"] or ""
+        try:
+            sources_list = json.loads(r["sources"] or "[]")
+        except json.JSONDecodeError:
+            sources_list = []
+        out.append(
+            {
+                "role": r["role"],
+                "content": r["content"],
+                "agent": agent_val,
+                "route": _agent_to_route(agent_val, tools_list) if r["role"] == "assistant" else "",
+                "tools": tools_list,
+                "ask_web": bool(r["ask_web"]),
+                "sources": sources_list,
+                "stopped": bool(r["stopped"]),
+            }
+        )
+    return out
+
+
 @router.post("/chat")
 def send(body: SendRequest, request: Request, user: dict = Depends(current_user)) -> dict:
     wait = request.app.state.limiter.check(f"user:{user['id']}")
@@ -241,15 +628,21 @@ def send(body: SendRequest, request: Request, user: dict = Depends(current_user)
 
     started = time.perf_counter()
     try:
-        res = agent.chat(body.message, _thread(chat_id))
+        try:
+            res = agent.chat(body.message, _thread(chat_id), allow_web=body.allow_web)
+        except TypeError:
+            res = agent.chat(body.message, _thread(chat_id))
     except Exception as e:
         log.exception("web_chat_error", extra={"fields": {"user": user["id"]}})
         if is_new:
-            agent.reset(_thread(chat_id))  # ไม่ทิ้งประวัติครึ่งทางของแชทที่ยังไม่ถูกสร้าง
+            agent.reset(_thread(chat_id))
         if type(e).__name__ == "RateLimitError":
             raise HTTPException(status_code=429, detail="โควตาของโมเดลเต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่",
                                 headers={"Retry-After": "30"})
         raise HTTPException(status_code=502, detail="Agent ประมวลผลไม่สำเร็จ ลองใหม่อีกครั้ง")
+
+    sources_list = getattr(res, "sources", []) or []
+    route_val = getattr(res, "route", "") or _agent_to_route(res.agent, res.tools_used)
 
     now = time.time()
     try:
@@ -263,19 +656,195 @@ def send(body: SendRequest, request: Request, user: dict = Depends(current_user)
             c.execute("INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
                       (chat_id, body.message, now))
             c.execute("UPDATE messages SET ask_web = 0 WHERE chat_id = ? AND ask_web = 1", (chat_id,))
-            c.execute("INSERT INTO messages (chat_id, role, content, agent, tools, ask_web, created_at) "
-                      "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
-                      (chat_id, res.answer, res.agent, json.dumps(res.tools_used),
-                       int(res.ask_web), now))
-    except sqlite3.IntegrityError:  # แชทถูกลบระหว่างที่ Agent กำลังตอบ
+            c.execute(
+                "INSERT INTO messages (chat_id, role, content, agent, tools, ask_web, sources, stopped, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, 0, ?)",
+                (
+                    chat_id,
+                    res.answer,
+                    res.agent,
+                    json.dumps(res.tools_used, ensure_ascii=False),
+                    int(res.ask_web),
+                    json.dumps(sources_list, ensure_ascii=False),
+                    now,
+                ),
+            )
+    except sqlite3.IntegrityError:
         agent.reset(_thread(chat_id))
         raise HTTPException(status_code=404, detail="ไม่พบแชทนี้")
 
     log.info("web_chat", extra={"fields": {
         "user": user["id"], "agent": res.agent, "tools": res.tools_used,
-        "ms": int((time.perf_counter() - started) * 1000)}})  # ไม่บันทึกเนื้อหาข้อความ
-    return {"chat_id": chat_id, "title": title, "answer": res.answer,
-            "agent": res.agent, "tools": res.tools_used, "ask_web": res.ask_web}
+        "ms": int((time.perf_counter() - started) * 1000)}})
+    return {
+        "chat_id": chat_id,
+        "title": title,
+        "answer": res.answer,
+        "agent": res.agent,
+        "route": route_val,
+        "tools": res.tools_used,
+        "ask_web": res.ask_web,
+        "sources": sources_list,
+    }
+
+
+def _sse_pack(event_type: str, payload: dict) -> str:
+    data = {"type": event_type, **payload}
+    return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/chat/stream")
+async def send_stream(body: SendRequest, request: Request, user: dict = Depends(current_user)):
+    wait = request.app.state.limiter.check(f"user:{user['id']}")
+    if wait:
+        raise HTTPException(status_code=429, detail="ส่งข้อความถี่เกินกำหนด กรุณารอสักครู่",
+                            headers={"Retry-After": str(wait)})
+    agent = request.app.state.agent
+
+    is_new = body.chat_id is None
+    title = " ".join(body.message.split())[:40] or DEFAULT_TITLE
+    if is_new:
+        chat_id = uuid.uuid4().hex
+        now_init = time.time()
+        with db() as c:
+            c.execute(
+                "INSERT INTO chats (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (chat_id, user["id"], title, now_init, now_init),
+            )
+            c.execute(
+                "INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+                (chat_id, body.message, now_init),
+            )
+    else:
+        chat_id = body.chat_id
+        now_init = time.time()
+        with db() as c:
+            title = _own_chat(c, chat_id, user["id"])["title"]
+            c.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now_init, chat_id))
+            c.execute(
+                "INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+                (chat_id, body.message, now_init),
+            )
+            c.execute("UPDATE messages SET ask_web = 0 WHERE chat_id = ? AND ask_web = 1", (chat_id,))
+
+    cancel_ev = threading.Event()
+
+    def _persist_assistant(content: str, agent_name: str, tools_used: list, ask_web: bool, sources: list, stopped: bool):
+        if not content.strip():
+            return
+        now_save = time.time()
+        try:
+            with db() as c:
+                c.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now_save, chat_id))
+                c.execute(
+                    "INSERT INTO messages (chat_id, role, content, agent, tools, ask_web, sources, stopped, created_at) "
+                    "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        chat_id,
+                        content,
+                        agent_name,
+                        json.dumps(tools_used, ensure_ascii=False),
+                        int(ask_web),
+                        json.dumps(sources, ensure_ascii=False),
+                        int(stopped),
+                        now_save,
+                    ),
+                )
+        except sqlite3.Error:
+            pass
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        accumulated = ""
+        agent_name = ""
+        route_val = "direct"
+        tools_used: list[str] = []
+        ask_web = False
+        sources: list[dict] = []
+        started = time.perf_counter()
+
+        try:
+            yield _sse_pack("status", {"chat_id": chat_id, "message": "🧭 กำลังวิเคราะห์คำถาม..."})
+
+            if hasattr(agent, "stream_chat"):
+                async for evt in agent.stream_chat(
+                    body.message, _thread(chat_id), allow_web=body.allow_web, cancel_event=cancel_ev
+                ):
+                    if await request.is_disconnected():
+                        cancel_ev.set()
+                        _persist_assistant(accumulated, agent_name, tools_used, False, sources, True)
+                        return
+
+                    etype = evt.get("type")
+                    if etype == "status":
+                        yield _sse_pack("status", {"chat_id": chat_id, "message": evt.get("message", "")})
+                    elif etype == "token":
+                        delta = evt.get("delta", "")
+                        if delta:
+                            accumulated += delta
+                            yield _sse_pack("token", {"delta": delta})
+                    elif etype == "meta":
+                        agent_name = evt.get("agent", "")
+                        route_val = evt.get("route", "direct")
+                        tools_used = evt.get("tools", [])
+                        ask_web = bool(evt.get("ask_web", False))
+                        sources = evt.get("sources", [])
+                        if not accumulated and evt.get("answer"):
+                            accumulated = evt["answer"]
+                            yield _sse_pack("token", {"delta": accumulated})
+                    elif etype == "error":
+                        detail = (
+                            "โควตาของโมเดลเต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่"
+                            if evt.get("error_type") == "RateLimitError"
+                            else "Agent ประมวลผลไม่สำเร็จ ลองใหม่อีกครั้ง"
+                        )
+                        yield _sse_pack("error", {"detail": detail})
+                        return
+            else:
+                res = await asyncio.to_thread(agent.chat, body.message, _thread(chat_id))
+                accumulated = res.answer
+                agent_name = res.agent
+                tools_used = res.tools_used
+                ask_web = res.ask_web
+                sources = getattr(res, "sources", []) or []
+                route_val = getattr(res, "route", "") or _agent_to_route(agent_name, tools_used)
+                yield _sse_pack("token", {"delta": accumulated})
+
+            _persist_assistant(accumulated, agent_name, tools_used, ask_web, sources, False)
+            log.info("web_chat_stream", extra={"fields": {
+                "user": user["id"], "agent": agent_name, "tools": tools_used,
+                "ms": int((time.perf_counter() - started) * 1000)}})
+            yield _sse_pack(
+                "done",
+                {
+                    "chat_id": chat_id,
+                    "title": title,
+                    "answer": accumulated,
+                    "agent": agent_name,
+                    "route": route_val,
+                    "tools": tools_used,
+                    "ask_web": ask_web,
+                    "sources": sources,
+                },
+            )
+        except asyncio.CancelledError:
+            cancel_ev.set()
+            _persist_assistant(accumulated, agent_name, tools_used, False, sources, True)
+            raise
+        except Exception:
+            cancel_ev.set()
+            log.exception("web_chat_stream_error", extra={"fields": {"user": user["id"]}})
+            yield _sse_pack("error", {"detail": "Agent ประมวลผลไม่สำเร็จ ลองใหม่อีกครั้ง"})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
 
 @router.patch("/chats/{chat_id}")
 def rename_chat(chat_id: str, body: RenameRequest, user: dict = Depends(current_user)) -> dict:
@@ -289,17 +858,19 @@ def rename_chat(chat_id: str, body: RenameRequest, user: dict = Depends(current_
             raise HTTPException(status_code=404, detail="ไม่พบแชทนี้")
     return {"id": chat_id, "title": title}
 
+
 @router.delete("/chats/{chat_id}")
 def delete_chat(chat_id: str, request: Request, user: dict = Depends(current_user)) -> dict:
     with db() as c:
         cur = c.execute("DELETE FROM chats WHERE id = ? AND user_id = ?", (chat_id, user["id"]))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="ไม่พบแชทนี้")
-    request.app.state.agent.reset(_thread(chat_id))  # ลบประวัติฝั่ง Agent ด้วย
+    request.app.state.agent.reset(_thread(chat_id))
     return {"deleted": chat_id}
 
+
 # ---------------------------------------------------------------
-# Knowledge (ฐานความรู้ใช้ร่วมกันทั้งระบบ: ทุกคนอัปโหลดได้ ลบได้เฉพาะของตัวเอง admin ลบได้ทั้งหมด)
+# Knowledge (รองรับมุมมองแยก Admin / User และแสดงโมเดล Embedding)
 # ---------------------------------------------------------------
 def _max_upload_bytes() -> int:
     try:
@@ -309,27 +880,63 @@ def _max_upload_bytes() -> int:
     return int(mb * 1024 * 1024)
 
 
-# Gemini 4 Argon วางทับฟังก์ชัน knowledge_list เดิม และเพิ่ม 2 Endpoint ต่อท้ายส่วน Knowledge ใน web.py
 @router.get("/knowledge")
 def knowledge_list(request: Request, user: dict = Depends(current_user)) -> dict:
     kb = request.app.state.kb
-    docs = kb.list_documents()
-    for d in docs:
-        d["can_delete"] = bool(user["is_admin"]) or d["owner_id"] == user["id"]
-        d.pop("owner_id")
+    ext = get_extended_settings()
+    kb_admin_only = bool(ext["kb_admin_only"])
+    is_admin = bool(user["is_admin"])
+
+    raw_docs = kb.list_documents()
+    docs = []
+    for d in raw_docs:
+        if is_admin:
+            d["can_delete"] = True
+            d.pop("owner_id", None)
+            docs.append(d)
+        else:
+            docs.append(
+                {
+                    "id": d["id"],
+                    "filename": d["filename"],
+                    "kind": d["kind"],
+                    "source_url": d.get("source_url"),
+                    "status": d["status"],
+                    "created_at": d["created_at"],
+                    "can_delete": False,
+                }
+            )
+
+    crawl_info = kb.get_crawl_state() if is_admin else None
+    if isinstance(crawl_info, dict):
+        crawl_info = {
+            **crawl_info,
+            "auto_crawl_enabled": ext["auto_crawl_enabled"],
+            "auto_crawl_interval_hours": ext["auto_crawl_interval_hours"],
+            "auto_crawl_last_run": ext["auto_crawl_last_run"],
+            "auto_crawl_next_run": ext["auto_crawl_next_run"],
+        }
+
+    allowed_list = list(ALLOWED)
     return {
         "documents": docs,
-        "extensions": list(ALLOWED),
+        "extensions": allowed_list,
+        "allowed_exts": allowed_list,
         "max_mb": round(_max_upload_bytes() / 1048576, 3),
-        "is_admin": bool(user["is_admin"]),
-        "crawl": kb.get_crawl_state(),
+        "is_admin": is_admin,
+        "kb_admin_only": kb_admin_only,
+        "can_upload": is_admin or not kb_admin_only,
+        "crawl": crawl_info,
     }
+
 
 class CrawlDomainsRequest(BaseModel):
     domains: list[str] = Field(default_factory=list, max_length=20)
 
+
 class CrawlTriggerRequest(BaseModel):
     base_url: str = Field(default="https://www.phuket-vichit.go.th", max_length=200)
+
 
 @router.put("/knowledge/domains")
 def knowledge_set_domains(
@@ -342,6 +949,7 @@ def knowledge_set_domains(
     domains = request.app.state.kb.set_crawl_domains(body.domains)
     return {"domains": domains}
 
+
 @router.post("/knowledge/crawl")
 def knowledge_crawl(
     body: CrawlTriggerRequest,
@@ -352,22 +960,29 @@ def knowledge_crawl(
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบสั่งดึงข้อมูลจากเว็บได้")
     kb = request.app.state.kb
     state = kb.get_crawl_state()
-    if state["status"].get("state") == "running":
+    if (state.get("status") or {}).get("state") == "running":
         raise HTTPException(status_code=409, detail="กำลังดึงข้อมูลจากเว็บอยู่ กรุณารอให้เสร็จก่อน")
 
-    import threading
-    threading.Thread(
-        target=lambda: kb.run_crawl(owner_id=user["id"], base_url=body.base_url),
-        daemon=True,
-        name="web-crawler",
-    ).start()
-    return {"started": True, "base_url": body.base_url}
+    def _run_and_sync():
+        kb.run_crawl(owner_id=user["id"], base_url=body.base_url)
+        save_extended_settings({"auto_crawl_last_run": int(time.time())})
+        _sync_fts_from_kb(kb)
 
-@router.post("/knowledge")
-def knowledge_upload(request: Request, file: UploadFile = File(...),
-                     user: dict = Depends(current_user)) -> dict:
-    if (get_env("KB_UPLOAD_ADMIN_ONLY", "false") or "false").lower() == "true" and not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบอัปโหลดเอกสารได้")
+    threading.Thread(target=_run_and_sync, daemon=True, name="web-crawler").start()
+    blocked_cnt = len(state.get("blocked_pdfs") or [])
+    return {
+        "started": True,
+        "base_url": body.base_url,
+        "added": 0,
+        "skipped_unchanged": 0,
+        "blocked_count": blocked_cnt,
+    }
+
+
+def _handle_kb_upload(request: Request, file: UploadFile, user: dict) -> dict:
+    ext_cfg = get_extended_settings()
+    if ext_cfg["kb_admin_only"] and not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบอัปโหลดเอกสารเข้าคลังความรู้กลางได้")
     wait = request.app.state.limiter.check(f"upload:{user['id']}")
     if wait:
         raise HTTPException(status_code=429, detail="อัปโหลดถี่เกินกำหนด กรุณารอสักครู่",
@@ -392,24 +1007,52 @@ def knowledge_upload(request: Request, file: UploadFile = File(...),
         os.remove(path)
         raise HTTPException(status_code=409, detail=f'มีไฟล์เนื้อหาเดียวกันอยู่แล้ว ("{dup}")')
     doc_id = kb.add_file(owner_id=user["id"], filename=filename, stored_path=path, size=size, sha256=digest)
+
+    def _delayed_fts_sync():
+        for _ in range(20):
+            time.sleep(1.5)
+            d = kb.get_document(doc_id)
+            if not d or d.get("status") in ("ready", "failed"):
+                break
+        _sync_fts_from_kb(kb)
+
+    threading.Thread(target=_delayed_fts_sync, daemon=True).start()
     log.info("kb_upload", extra={"fields": {"user": user["id"], "ext": ext, "bytes": size}})
     return {"id": doc_id, "status": "processing"}
+
+
+@router.post("/knowledge")
+def knowledge_upload(request: Request, file: UploadFile = File(...),
+                     user: dict = Depends(current_user)) -> dict:
+    return _handle_kb_upload(request, file, user)
+
+
+@router.post("/knowledge/upload")
+def knowledge_upload_alias(request: Request, file: UploadFile = File(...),
+                           user: dict = Depends(current_user)) -> dict:
+    return _handle_kb_upload(request, file, user)
+
 
 @router.delete("/knowledge/{doc_id}")
 def knowledge_delete(doc_id: str, request: Request, user: dict = Depends(current_user)) -> dict:
     kb = request.app.state.kb
+    ext_cfg = get_extended_settings()
     doc = kb.get_document(doc_id) if re.fullmatch(CHAT_ID_PATTERN, doc_id) else None
     if not doc:
         raise HTTPException(status_code=404, detail="ไม่พบเอกสารนี้")
+    if ext_cfg["kb_admin_only"] and not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบลบเอกสารในคลังความรู้กลางได้")
     if doc["owner_id"] != user["id"] and not user["is_admin"]:
         raise HTTPException(status_code=403, detail="ลบได้เฉพาะเอกสารที่คุณอัปโหลด")
     if doc["status"] == "processing":
         raise HTTPException(status_code=409, detail="เอกสารกำลังประมวลผล กรุณารอให้เสร็จก่อน")
     kb.delete_document(doc_id)
+    delete_doc_from_fts(doc_id)
     return {"deleted": doc_id}
 
+
 # ---------------------------------------------------------------
-# Settings (ขั้น C: เฉพาะผู้ดูแลระบบ)
+# Settings & Connections Management (รวม Tavily + Custom Gateways + SMTP)
 # ---------------------------------------------------------------
 class SettingsUpdateRequest(BaseModel):
     llm_provider: str = "groq"
@@ -430,21 +1073,43 @@ class SettingsUpdateRequest(BaseModel):
     chunk_overlap: int = 50
     top_k: int = 4
     kb_max_distance: float = 0.67
+    search_mode: str = Field(default="hybrid", pattern="^(hybrid|vector|keyword)$")
+    hybrid_alpha: float = Field(default=0.65, ge=0.0, le=1.0)
     ocr_provider: str = "tesseract"
     ocr_vision_model: str = "ict-vllm/typhoon-ocr-1-5"
     search_allowed_domains: str = ""
     crawl_domains: list[str] = Field(default_factory=list)
+    allow_registration: bool | None = None
+    kb_admin_only: bool | None = None
+    require_admin_approval: bool | None = None
+    auto_crawl_enabled: bool | None = None
+    auto_crawl_interval_hours: int | None = Field(default=None, ge=1, le=720)
+    auto_crawl_next_run: int | None = None
+    smtp_host: str | None = None
+    smtp_port: int | None = None
+    smtp_user: str | None = None
+    smtp_pass: str | None = None
+    smtp_from: str | None = None
+    admin_notify_email: str | None = None
 
 
 class TableNarrativeRequest(BaseModel):
-    narrative: list[str] = Field(default_factory=list)
+    narrative: list[str] | None = None
+    text_columns: list[str] | None = None
+
+
+def _safe_ext_view() -> dict:
+    ext = get_extended_settings()
+    ext.pop("smtp_pass", None)
+    return ext
 
 
 @router.get("/settings")
 def settings_get(request: Request, user: dict = Depends(current_user)) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
-    return request.app.state.kb.get_settings_view()
+    base_view = request.app.state.kb.get_settings_view()
+    return {**base_view, **_safe_ext_view()}
 
 
 @router.put("/settings")
@@ -456,9 +1121,39 @@ def settings_update(
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
     kb = request.app.state.kb
+    payload = body.model_dump()
+
+    ext_updates: dict = {
+        "search_mode": payload.pop("search_mode", "hybrid"),
+        "hybrid_alpha": payload.pop("hybrid_alpha", 0.65),
+    }
+    for opt_key in (
+        "allow_registration",
+        "kb_admin_only",
+        "require_admin_approval",
+        "auto_crawl_enabled",
+        "auto_crawl_interval_hours",
+        "auto_crawl_next_run",
+        "smtp_host",
+        "smtp_port",
+        "smtp_user",
+        "smtp_pass",
+        "smtp_from",
+        "admin_notify_email",
+    ):
+        val = payload.pop(opt_key, None)
+        if val is not None:
+            ext_updates[opt_key] = val
+
+    if ext_updates.get("auto_crawl_enabled") and not ext_updates.get("auto_crawl_next_run"):
+        hrs = int(ext_updates.get("auto_crawl_interval_hours") or get_extended_settings().get("auto_crawl_interval_hours") or 24)
+        ext_updates["auto_crawl_next_run"] = int(time.time()) + hrs * 3600
+
     try:
-        view = kb.update_settings(body.model_dump())
-        # สร้าง Agent ใหม่เพื่อให้ใช้โมเดล LLM และ Temperature ที่เพิ่งเลือกทันที
+        view = kb.update_settings(payload)
+        save_extended_settings(ext_updates)
+        _sync_fts_from_kb(kb)
+
         from agents.graph import build_agent
         old_agent = getattr(request.app.state, "agent", None)
         request.app.state.agent = build_agent(
@@ -478,15 +1173,17 @@ def settings_update(
     except Exception as e:
         log.exception("settings_update_failed")
         raise HTTPException(status_code=500, detail=f"บันทึกการตั้งค่าไม่สำเร็จ: {e}")
-    return view
+    return {**view, **_safe_ext_view()}
 
 
 @router.post("/settings/rebuild")
 def settings_rebuild(request: Request, user: dict = Depends(current_user)) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
-    count = request.app.state.kb.rebuild_online()
-    return {"rebuilding": count}
+    kb = request.app.state.kb
+    count = kb.rebuild_online()
+    threading.Thread(target=lambda: (time.sleep(3), _sync_fts_from_kb(kb)), daemon=True).start()
+    return {"rebuilding": count, "queued": count}
 
 
 @router.put("/settings/tables/{table_name}")
@@ -498,10 +1195,12 @@ def settings_table_narrative(
 ) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    cols = body.text_columns if body.text_columns is not None else (body.narrative or [])
     try:
-        return request.app.state.kb.update_table_narrative(table_name, body.narrative)
+        return request.app.state.kb.update_table_narrative(table_name, cols)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
 
 class ConnectionTestRequest(BaseModel):
     target: str = Field(pattern="^(llm|embedding|ocr)$")
@@ -560,9 +1259,48 @@ def settings_probe_domain(
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"ตรวจสอบโดเมนไม่สำเร็จ: {e}")
 
+
 class ConnectionEditRequest(BaseModel):
     url: str | None = None
     api_key: str | None = None
+    name: str | None = None
+    default_model: str | None = None
+
+
+class CustomConnectionCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    url: str = Field(min_length=4, max_length=250)
+    api_key: str = ""
+    api_type: str = "OpenAI-Compatible Gateway"
+    category: str = Field(default="llm", pattern="^(llm|web_search)$")
+    default_model: str = "gpt-4o-mini"
+
+
+@router.post("/settings/connections")
+def settings_add_connection(
+    body: CustomConnectionCreateRequest,
+    request: Request,
+    user: dict = Depends(current_user),
+) -> dict:
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ext = get_extended_settings()
+    custom_list = list(ext.get("custom_connections") or [])
+    new_id = "gw_" + uuid.uuid4().hex[:8]
+    custom_list.append(
+        {
+            "id": new_id,
+            "name": body.name.strip(),
+            "url": body.url.strip(),
+            "api_key": body.api_key.strip(),
+            "api_type": body.api_type.strip(),
+            "category": body.category,
+            "default_model": body.default_model.strip(),
+        }
+    )
+    save_extended_settings({"custom_connections": custom_list})
+    view = request.app.state.kb.get_settings_view()
+    return {**view, **_safe_ext_view()}
 
 
 @router.put("/settings/connections/{conn_id}")
@@ -575,16 +1313,54 @@ def settings_update_connection(
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
     try:
-        return request.app.state.kb.update_connection(conn_id, body.url, body.api_key)
+        view = request.app.state.kb.update_connection(
+            conn_id, body.url, body.api_key, name=body.name, default_model=body.default_model
+        )
+        return {**view, **_safe_ext_view()}
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
 
+@router.delete("/settings/connections/{conn_id}")
+def settings_delete_connection(
+    conn_id: str,
+    request: Request,
+    user: dict = Depends(current_user),
+) -> dict:
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ext = get_extended_settings()
+    custom_list = [c for c in (ext.get("custom_connections") or []) if c.get("id") != conn_id]
+    save_extended_settings({"custom_connections": custom_list})
+    view = request.app.state.kb.get_settings_view()
+    return {**view, **_safe_ext_view()}
+
+
+class SmtpTestRequest(BaseModel):
+    to_email: str = Field(min_length=3, max_length=120)
+
+
+@router.post("/settings/test-smtp")
+def settings_test_smtp(body: SmtpTestRequest, user: dict = Depends(current_user)) -> dict:
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ok, msg = send_system_email(
+        body.to_email.strip(),
+        "[AI Agent] ทดสอบการส่งอีเมลแจ้งเตือนระบบอนุมัติผู้ใช้",
+        "อีเมลฉบับนี้ส่งจากระบบ AI Agent เพื่อยืนยันว่าการตั้งค่า SMTP (Google App Password) ใช้งานได้ปกติครับ",
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail=msg)
+    return {"ok": True, "message": msg}
+
+
 # ---------------------------------------------------------------
-# Users Management (เฉพาะผู้ดูแลระบบ - ตามภาพตัวอย่าง Users.png)
+# Users Management (ชื่อ-นามสกุล + ตรวจอีเมลซ้ำ + อนุมัติสิทธิ์และส่งอีเมลแจ้งผล)
 # ---------------------------------------------------------------
 class AdminCreateUserRequest(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN)
+    first_name: str = Field(default="", max_length=80)
+    last_name: str = Field(default="", max_length=80)
     email: str = Field(default="", max_length=120)
     password: str = Field(min_length=8, max_length=128)
     is_admin: bool = False
@@ -592,8 +1368,11 @@ class AdminCreateUserRequest(BaseModel):
 
 class AdminUpdateUserRequest(BaseModel):
     username: str | None = Field(default=None, pattern=USERNAME_PATTERN)
+    first_name: str | None = Field(default=None, max_length=80)
+    last_name: str | None = Field(default=None, max_length=80)
     email: str | None = Field(default=None, max_length=120)
     is_admin: bool | None = None
+    is_approved: bool | None = None
     new_password: str | None = Field(default=None, max_length=128)
     sign_out_all: bool = False
 
@@ -602,86 +1381,185 @@ class AdminUpdateUserRequest(BaseModel):
 def admin_list_users(user: dict = Depends(current_user)) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ensure_phase2_columns()
+    ext = get_extended_settings()
     with db() as c:
         rows = c.execute(
-            "SELECT id, username, COALESCE(email, '') AS email, is_admin, "
+            "SELECT id, username, COALESCE(first_name, '') AS first_name, "
+            "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, is_admin, "
+            "COALESCE(is_approved, 1) AS is_approved, COALESCE(approval_token, '') AS approval_token, "
             "COALESCE(last_active, created_at) AS last_active, created_at "
-            "FROM users ORDER BY id ASC"
+            "FROM users ORDER BY is_approved ASC, id ASC"
         ).fetchall()
     return {
+        "allow_registration": ext["allow_registration"],
+        "kb_admin_only": ext["kb_admin_only"],
+        "require_admin_approval": ext["require_admin_approval"],
         "users": [
             {
                 "id": r["id"],
                 "username": r["username"],
+                "first_name": r["first_name"],
+                "last_name": r["last_name"],
+                "full_name": _format_full_name(r["first_name"], r["last_name"]),
                 "email": r["email"],
                 "is_admin": bool(r["is_admin"]),
+                "is_approved": bool(r["is_approved"]),
+                "approval_token": r["approval_token"],
                 "last_active": r["last_active"],
                 "created_at": r["created_at"],
             }
             for r in rows
-        ]
+        ],
     }
 
 
 @router.post("/users")
-def admin_create_user(body: AdminCreateUserRequest, user: dict = Depends(current_user)) -> dict:
+def admin_create_user(body: AdminCreateUserRequest, request: Request, user: dict = Depends(current_user)) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ensure_phase2_columns()
     now = time.time()
     pw_hash = hash_password(body.password)
-    try:
-        with db() as c:
+    clean_first = body.first_name.strip()
+    clean_last = body.last_name.strip()
+    clean_email = body.email.strip().lower()
+
+    if clean_email and not EMAIL_SIMPLE_RE.match(clean_email):
+        raise HTTPException(status_code=422, detail="รูปแบบอีเมลไม่ถูกต้อง")
+
+    with db() as c:
+        if clean_email and email_exists(clean_email, conn=c):
+            raise HTTPException(status_code=409, detail="อีเมลนี้มีอยู่ในระบบแล้ว กรุณาใช้อีเมลอื่น")
+        try:
             cur = c.execute(
-                "INSERT INTO users (username, password_hash, is_admin, email, last_active, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (body.username, pw_hash, int(body.is_admin), body.email.strip(), 0, now),
+                "INSERT INTO users (username, first_name, last_name, password_hash, "
+                "is_admin, is_approved, email, last_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, 0, ?)",
+                (body.username.strip(), clean_first, clean_last, pw_hash, int(body.is_admin), clean_email, now),
             )
             uid = cur.lastrowid
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=409, detail="ชื่อผู้ใช้นี้มีอยู่ในระบบแล้ว")
-    return {"id": uid, "username": body.username, "email": body.email.strip(), "is_admin": body.is_admin}
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="ชื่อผู้ใช้หรืออีเมลนี้มีอยู่ในระบบแล้ว")
+
+    disp_name = _format_full_name(clean_first, clean_last) or body.username
+    if clean_email:
+        base_url = str(request.base_url).rstrip("/")
+        threading.Thread(
+            target=send_system_email,
+            args=(
+                clean_email,
+                "[AI Agent] บัญชีผู้ใช้งานของคุณพร้อมใช้งานแล้ว",
+                f"สวัสดีคุณ {disp_name},\n\n"
+                f"ผู้ดูแลระบบได้สร้างและอนุมัติบัญชีของคุณ (ชื่อผู้ใช้: {body.username}) เรียบร้อยแล้ว\n"
+                f"สามารถเข้าใช้งานได้ที่: {base_url}",
+            ),
+            daemon=True,
+        ).start()
+    return {
+        "id": uid,
+        "username": body.username,
+        "first_name": clean_first,
+        "last_name": clean_last,
+        "full_name": _format_full_name(clean_first, clean_last),
+        "email": clean_email,
+        "is_admin": body.is_admin,
+        "is_approved": True,
+    }
 
 
 @router.patch("/users/{target_id}")
 def admin_update_user(
     target_id: int,
     body: AdminUpdateUserRequest,
+    request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ensure_phase2_columns()
+    email_to_notify = None
+    username_to_notify = ""
+    fullname_to_notify = ""
+
     with db() as c:
-        target = c.execute("SELECT id, username, is_admin FROM users WHERE id = ?", (target_id,)).fetchone()
+        target = c.execute(
+            "SELECT id, username, COALESCE(first_name, '') AS first_name, "
+            "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, "
+            "is_admin, COALESCE(is_approved, 1) AS is_approved "
+            "FROM users WHERE id = ?",
+            (target_id,),
+        ).fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="ไม่พบผู้ใช้นี้")
 
-        # ป้องกันไม่ให้ Admin ถอดสิทธิ์ตัวเองจนระบบไม่เหลือ Admin เลย
         if body.is_admin is False and target["is_admin"]:
             admin_count = c.execute("SELECT COUNT(*) FROM users WHERE is_admin = 1").fetchone()[0]
             if admin_count <= 1:
                 raise HTTPException(status_code=409, detail="ไม่สามารถถอดสิทธิ์ผู้ดูแลระบบคนสุดท้ายได้")
 
+        if body.email is not None:
+            clean_email = body.email.strip().lower()
+            if clean_email and not EMAIL_SIMPLE_RE.match(clean_email):
+                raise HTTPException(status_code=422, detail="รูปแบบอีเมลไม่ถูกต้อง")
+            if clean_email and email_exists(clean_email, exclude_user_id=target_id, conn=c):
+                raise HTTPException(status_code=409, detail="อีเมลนี้ถูกใช้โดยบัญชีอื่นแล้ว กรุณาใช้อีเมลอื่น")
+            c.execute("UPDATE users SET email = ? WHERE id = ?", (clean_email, target_id))
+
         if body.username and body.username != target["username"]:
             try:
-                c.execute("UPDATE users SET username = ? WHERE id = ?", (body.username, target_id))
+                c.execute("UPDATE users SET username = ? WHERE id = ?", (body.username.strip(), target_id))
             except sqlite3.IntegrityError:
                 raise HTTPException(status_code=409, detail="ชื่อผู้ใช้นี้ถูกใช้แล้ว")
 
-        if body.email is not None:
-            c.execute("UPDATE users SET email = ? WHERE id = ?", (body.email.strip(), target_id))
+        if body.first_name is not None:
+            c.execute("UPDATE users SET first_name = ? WHERE id = ?", (body.first_name.strip(), target_id))
+
+        if body.last_name is not None:
+            c.execute("UPDATE users SET last_name = ? WHERE id = ?", (body.last_name.strip(), target_id))
 
         if body.is_admin is not None:
             c.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(body.is_admin), target_id))
+
+        if body.is_approved is not None:
+            was_approved = bool(target["is_approved"])
+            c.execute(
+                "UPDATE users SET is_approved = ?, approval_token = NULL WHERE id = ?",
+                (int(body.is_approved), target_id),
+            )
+            if body.is_approved and not was_approved:
+                updated_row = c.execute(
+                    "SELECT username, COALESCE(first_name, '') AS first_name, "
+                    "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email "
+                    "FROM users WHERE id = ?",
+                    (target_id,),
+                ).fetchone()
+                if updated_row and updated_row["email"]:
+                    email_to_notify = updated_row["email"]
+                    username_to_notify = updated_row["username"]
+                    fullname_to_notify = _format_full_name(updated_row["first_name"], updated_row["last_name"])
 
         if body.new_password:
             if len(body.new_password) < 8:
                 raise HTTPException(status_code=422, detail="รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร")
             c.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new_password), target_id))
 
-        if body.sign_out_all:
+        if body.sign_out_all or body.is_approved is False:
             c.execute("DELETE FROM login_sessions WHERE user_id = ?", (target_id,))
 
-    return {"ok": True, "id": target_id}
+    email_sent = False
+    if email_to_notify:
+        base_url = str(request.base_url).rstrip("/")
+        disp = fullname_to_notify or username_to_notify
+        email_sent, _ = send_system_email(
+            email_to_notify,
+            "[AI Agent] บัญชีผู้ใช้งานของคุณได้รับการอนุมัติแล้ว",
+            f"สวัสดีคุณ {disp},\n\n"
+            f"ผู้ดูแลระบบ (Admin) ได้อนุมัติบัญชีผู้ใช้งาน ({username_to_notify}) ของคุณเรียบร้อยแล้ว\n"
+            f"คุณสามารถเข้าสู่ระบบเพื่อใช้งานได้ทันทีที่: {base_url}\n",
+        )
+
+    return {"ok": True, "id": target_id, "email_sent": email_sent}
 
 
 @router.delete("/users/{target_id}")
@@ -696,9 +1574,11 @@ def admin_delete_user(target_id: int, user: dict = Depends(current_user)) -> dic
             raise HTTPException(status_code=404, detail="ไม่พบผู้ใช้นี้")
     return {"deleted": target_id}
 
+
 # ---------------------------------------------------------------
 # หน้าเว็บ
 # ---------------------------------------------------------------
 @pages.get("/", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers=PAGE_HEADERS)
+

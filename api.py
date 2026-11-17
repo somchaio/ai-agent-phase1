@@ -5,8 +5,10 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
+import db
 import web
 
 from fastapi.staticfiles import StaticFiles
@@ -18,7 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from agents.graph import build_agent
 from providers import get_env
-from knowledge import KnowledgeBase 
+from knowledge import KnowledgeBase
 
 SESSION_PATTERN = r"^[A-Za-z0-9_.:-]+$"
 CLIENT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -88,8 +90,56 @@ def require_client(request: Request, x_api_key: str | None = Header(default=None
             return matched
     raise HTTPException(status_code=401, detail="API key ไม่ถูกต้อง")
 
+
 # ---------------------------------------------------------------
-# App
+# Helpers สำหรับเริ่มต้นตาราง FTS5 และตัวตั้งเวลา Auto-Crawl
+# ---------------------------------------------------------------
+def _init_fts_if_available() -> None:
+    """สร้างตารางดัชนีคำค้น SQLite FTS5 สำหรับ Hybrid Search ตอนเริ่มเซิร์ฟเวอร์"""
+    init_fn = getattr(db, "init_fts_chunks_table", None)
+    if not callable(init_fn):
+        log.warning("fts_init_skipped", extra={"fields": {"reason": "missing db.init_fts_chunks_table"}})
+        return
+
+    conn_factory = (
+        getattr(db, "get_db_connection", None)
+        or getattr(db, "connect", None)
+        or getattr(db, "_connect", None)
+    )
+    if callable(conn_factory):
+        obj = conn_factory()
+        if isinstance(obj, sqlite3.Connection):
+            try:
+                init_fn(obj)
+            finally:
+                obj.close()
+        else:
+            with obj as conn:
+                init_fn(conn)
+    else:
+        db_path = getattr(db, "DB_PATH", None) or get_env("DB_PATH", "./data/app.sqlite")
+        with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
+            init_fn(conn)
+
+    log.info("fts_ready")
+
+
+def _resolve_crawl_runner(kb: KnowledgeBase):
+    """ค้นหาฟังก์ชันสั่ง Crawl เว็บไซต์จาก web.py หรือ KnowledgeBase"""
+    for target, attr in (
+        (web, "run_crawler_job"),
+        (web, "crawl_site"),
+        (kb, "crawl"),
+        (kb, "crawl_site"),
+    ):
+        fn = getattr(target, attr, None)
+        if callable(fn):
+            return fn
+    return None
+
+
+# ---------------------------------------------------------------
+# App & Lifespan
 # ---------------------------------------------------------------
 async def _purge_loop(agent, days: float) -> None:
     while True:
@@ -111,19 +161,51 @@ async def lifespan(app: FastAPI):
     app.state.clients = clients
     app.state.limiter = RateLimiter(int(get_env("RATE_LIMIT_PER_MIN", "30")))
     app.state.auth_limiter = RateLimiter(10)  # สมัคร/ล็อกอิน ไม่เกิน 10 ครั้งต่อนาทีต่อ IP
+
+    # 1. เตรียมฐานข้อมูลหลัก และสร้างตารางดัชนีคำค้น FTS5 สำหรับ Hybrid Search
     init_db()
+    _init_fts_if_available()
+
+    # 2. เริ่มต้นคลังความรู้ (KnowledgeBase) และสร้าง Agent
     kb = KnowledgeBase()
     app.state.kb = kb
     kb.start()
-    app.state.agent = build_agent(None, None, get_env("KNOWLEDGE_FILE", "knowledge.txt"), retriever=kb, tables=kb.tables)
+    app.state.agent = build_agent(
+        None,
+        None,
+        get_env("KNOWLEDGE_FILE", "knowledge.txt"),
+        retriever=kb,
+        tables=kb.tables,
+    )
     log.info("starting", extra={"fields": {"clients": sorted(clients)}})
 
+    # 3. เริ่ม Background Tasks: ล้าง Session เก่า + ตัวตั้งเวลา Auto-Crawl
     days = float(get_env("SESSION_RETENTION_DAYS", "30"))
     purge_task = asyncio.create_task(_purge_loop(app.state.agent, days)) if days > 0 else None
+
+    crawl_task = None
+    scheduler_fn = getattr(web, "auto_crawl_scheduler_loop", None)
+    crawl_runner = _resolve_crawl_runner(kb)
+    if callable(scheduler_fn) and crawl_runner is not None:
+        crawl_task = asyncio.create_task(scheduler_fn(crawl_runner))
+        log.info("auto_crawl_ready")
+    else:
+        log.warning(
+            "auto_crawl_skipped",
+            extra={"fields": {
+                "has_scheduler": callable(scheduler_fn),
+                "has_runner": crawl_runner is not None,
+            }},
+        )
+
     log.info("ready")
     try:
         yield
     finally:
+        if crawl_task:
+            crawl_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await crawl_task
         if purge_task:
             purge_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -178,7 +260,7 @@ def chat(body: ChatRequest, request: Request, client: str = Depends(require_clie
         "client": client, "session": body.session_id, "agent": res.agent,
         "tools": res.tools_used, "ms": int((time.perf_counter() - started) * 1000)}})
     return ChatResponse(session_id=body.session_id, answer=res.answer, agent=res.agent,
-                    tools_used=res.tools_used, ask_web=res.ask_web)
+                        tools_used=res.tools_used, ask_web=res.ask_web)
 
 
 @app.delete("/sessions/{session_id}")
@@ -187,3 +269,5 @@ def delete_session(session_id: str, request: Request, client: str = Depends(requ
         raise HTTPException(status_code=422, detail="session_id ไม่ถูกต้อง")
     request.app.state.agent.reset(f"{client}:{session_id}")
     return {"deleted": session_id}
+
+
