@@ -1,12 +1,10 @@
-# ==================== 2. ไฟล์ knowledge.py (ฉบับเต็ม) ====================
 """knowledge.py - ฐานความรู้หลายเอกสาร
-ไฟล์ต้นฉบับ: data/uploads | เวกเตอร์: Chroma | คำสำคัญตรงตัว: SQLite FTS5 | ทะเบียนและสถานะ: ตาราง documents ใน app.sqlite
+ไฟล์ต้นฉบับ: data/uploads | เวกเตอร์: Chroma | ทะเบียนและสถานะ: ตาราง documents ใน app.sqlite
 ใช้เป็น retriever ของ Agent ได้โดยตรง (มีเมธอด invoke)"""
 import hashlib
 import json
 import logging
 import os
-import re
 import shutil
 import threading
 import time
@@ -16,12 +14,14 @@ from concurrent.futures import ThreadPoolExecutor
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+import re
 from db import (
     db,
     delete_doc_from_fts,
     ensure_phase2_columns,
     get_extended_settings,
     index_chunks_to_fts,
+    normalize_broken_thai_pdf_text,
     save_extended_settings,
 )
 from extract import TABLE_EXTS, ExtractError, extract_tables, extract_text, sniff
@@ -61,6 +61,7 @@ class KnowledgeBase:
         self._lock = threading.Lock()
         self._client = self._col = self._emb = None
         self._tag = ""
+        self._progress: dict[str, dict] = {}
         self.tables = TableStore()
 
     # ---------- เปิดของหนักเมื่อใช้จริงครั้งแรก ----------
@@ -147,18 +148,238 @@ class KnowledgeBase:
             rows = c.execute(
                 "SELECT d.id, d.filename, d.kind, d.source_url, d.status, d.error, d.note, "
                 "d.chunks, d.pages, d.ocr_pages, d.size_bytes, d.created_at, d.owner_id, "
-                "COALESCE(d.embedding_model, ?) AS embedding_model, u.username AS owner "
+                "COALESCE(d.embedding_model, ?) AS embedding_model, "
+                "COALESCE(d.ocr_model, '') AS ocr_model, "
+                "COALESCE(d.ocr_ms, 0) AS ocr_ms, "
+                "COALESCE(d.embed_ms, 0) AS embed_ms, "
+                "COALESCE(d.total_ms, 0) AS total_ms, "
+                "u.username AS owner "
                 "FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
                 "ORDER BY d.created_at DESC",
                 (current_emb,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            item = dict(r)
+            if item["status"] == "processing":
+                item["progress"] = self._progress.get(
+                    item["id"],
+                    {"percent": 5, "label": "รอคิวประมวลผล...", "stage": "queued"},
+                )
+            out.append(item)
+        return out
 
     def get_document(self, doc_id: str) -> dict | None:
+        ensure_phase2_columns()
         with db() as c:
-            row = c.execute("SELECT id, owner_id, status, stored_path FROM documents WHERE id = ?",
-                            (doc_id,)).fetchone()
+            row = c.execute(
+                "SELECT id, owner_id, filename, kind, source_url, status, stored_path, "
+                "pages, ocr_pages, chunks, COALESCE(ocr_model, '') AS ocr_model, "
+                "COALESCE(embedding_model, '') AS embedding_model "
+                "FROM documents WHERE id = ?",
+                (doc_id,),
+            ).fetchone()
         return dict(row) if row else None
+
+    def inspect_document_chunks(self, doc_id: str) -> dict | None:
+        """ดึงชิ้นข้อความ (Chunks) และโครงสร้าง/ตัวอย่างแถวของตาราง SQL (สำหรับไฟล์ CSV/Excel) มาตรวจสอบคุณภาพข้อมูล"""
+        import sqlite3
+        from collections import Counter
+
+        doc = self.get_document(doc_id)
+        if not doc:
+            return None
+
+        chunks_out: list[dict] = []
+        with db() as c:
+            try:
+                rows = c.execute(
+                    "SELECT chunk_id, page, content FROM kb_chunks_fts WHERE doc_id = ?",
+                    (doc_id,),
+                ).fetchall()
+                for r in rows:
+                    cid = r["chunk_id"]
+                    idx_num = int(cid.split(":")[-1]) if ":" in cid and cid.split(":")[-1].isdigit() else len(chunks_out)
+                    norm_txt = normalize_broken_thai_pdf_text(r["content"] or "")
+                    chunks_out.append(
+                        {
+                            "index": idx_num + 1,
+                            "chunk_id": cid,
+                            "page": r["page"] or "",
+                            "text": norm_txt,
+                            "chars": len(norm_txt),
+                        }
+                    )
+            except Exception:
+                pass
+
+        if not chunks_out:
+            try:
+                res = self._open().get(where={"doc_id": doc_id}, include=["documents", "metadatas"])
+                for cid, txt, meta in zip(res.get("ids") or [], res.get("documents") or [], res.get("metadatas") or []):
+                    m = meta or {}
+                    idx_num = int(cid.split(":")[-1]) if ":" in cid and cid.split(":")[-1].isdigit() else len(chunks_out)
+                    norm_txt = normalize_broken_thai_pdf_text(txt or "")
+                    chunks_out.append(
+                        {
+                            "index": idx_num + 1,
+                            "chunk_id": cid,
+                            "page": str(m.get("page") or m.get("source") or ""),
+                            "text": norm_txt,
+                            "chars": len(norm_txt),
+                        }
+                    )
+            except Exception:
+                pass
+
+        chunks_out.sort(key=lambda x: x["index"])
+
+        # --- ตรวจสอบตาราง SQL ใน tables.sqlite (สำหรับไฟล์ .csv / .xlsx ที่เก็บข้อมูลเป็นตาราง SQL) ---
+        sql_cards: list[dict] = []
+        has_sql_table = False
+        try:
+            all_tbl_meta = self.tables.list_tables_meta() if getattr(self, "tables", None) else []
+            doc_tbls = [
+                t for t in all_tbl_meta
+                if t.get("doc_id") == doc_id
+                or str(t.get("table_name") or t.get("name") or "").startswith(f"t_{doc_id[:10]}_")
+            ]
+            if doc_tbls:
+                has_sql_table = True
+                tbl_db_path = (
+                    getattr(self.tables, "db_path", None)
+                    or getattr(self.tables, "path", None)
+                    or getattr(self.tables, "_path", None)
+                    or get_env("TABLES_DB_PATH", "./data/tables.sqlite")
+                )
+                try:
+                    from db import get_table_column_descriptions
+                    all_col_descs = get_table_column_descriptions()
+                except Exception:
+                    all_col_descs = {}
+
+                if tbl_db_path and os.path.isfile(tbl_db_path):
+                    tconn = sqlite3.connect(tbl_db_path)
+                    try:
+                        for t_meta in doc_tbls:
+                            tname = t_meta.get("table_name") or t_meta.get("name") or ""
+                            if not tname:
+                                continue
+                            total_rows = tconn.execute(f'SELECT COUNT(*) FROM "{tname}"').fetchone()[0]
+                            cur = tconn.execute(f'SELECT * FROM "{tname}" LIMIT 100')
+                            raw_cols = [d[0] for d in (cur.description or [])]
+                            sample_rows = cur.fetchall()
+
+                            vis_indices = [i for i, cn in enumerate(raw_cols) if not cn.startswith("_")]
+                            vis_cols = [raw_cols[i] for i in vis_indices]
+                            d_map = all_col_descs.get(tname) or {}
+
+                            schema_lines = [
+                                f"📊 ตาราง SQL: {tname} · จำนวนข้อมูลทั้งหมด {total_rows:,} แถว · {len(vis_cols)} คอลัมน์",
+                                "รายชื่อคอลัมน์และตัวอย่างค่าในตาราง:",
+                            ]
+                            for ci in vis_indices:
+                                cname = raw_cols[ci]
+                                vals = [
+                                    str(r[ci]).strip()
+                                    for r in sample_rows
+                                    if r[ci] is not None and str(r[ci]).strip() != ""
+                                ]
+                                top_v = ", ".join(v[:30] for v, _ in Counter(vals).most_common(4)) if vals else "(ว่าง)"
+                                desc_note = f" [คำอธิบาย: {d_map[cname]}]" if cname in d_map else ""
+                                schema_lines.append(f"  • {cname}{desc_note} -> ตัวอย่าง: {top_v}")
+
+                            schema_txt = "\n".join(schema_lines)
+                            sql_cards.append(
+                                {
+                                    "index": len(sql_cards) + 1,
+                                    "chunk_id": f"{tname}:schema",
+                                    "page": f"โครงสร้างตาราง {tname}",
+                                    "text": schema_txt,
+                                    "chars": len(schema_txt),
+                                }
+                            )
+
+                            # หากไม่มี Vector Chunks (เช่น .csv ล้วน) ให้แสดงตัวอย่างแถวข้อมูลจริง 100 แถวแรกแบ่งชุดละ 20 แถว
+                            if not chunks_out and sample_rows:
+                                for start_r in range(0, len(sample_rows), 20):
+                                    batch_r = sample_rows[start_r : start_r + 20]
+                                    end_r = start_r + len(batch_r)
+                                    row_lines = []
+                                    for offset_r, r_tup in enumerate(batch_r, start=start_r + 1):
+                                        pairs = [
+                                            f"{raw_cols[ci]}={r_tup[ci]}"
+                                            for ci in vis_indices
+                                            if r_tup[ci] is not None and str(r_tup[ci]).strip() != ""
+                                        ]
+                                        row_lines.append(f"[แถว {offset_r}] " + " | ".join(pairs))
+                                    block_txt = "\n".join(row_lines)
+                                    sql_cards.append(
+                                        {
+                                            "index": len(sql_cards) + 1,
+                                            "chunk_id": f"{tname}:rows_{start_r + 1}_{end_r}",
+                                            "page": f"ตัวอย่างแถวที่ {start_r + 1}–{end_r} (จาก {total_rows:,})",
+                                            "text": block_txt,
+                                            "chars": len(block_txt),
+                                        }
+                                    )
+                    finally:
+                        tconn.close()
+        except Exception:
+            pass
+
+        if sql_cards:
+            if chunks_out:
+                offset = len(sql_cards)
+                for ch in chunks_out:
+                    ch["index"] += offset
+            chunks_out = sql_cards + chunks_out
+
+        total_chars = sum(ch["chars"] for ch in chunks_out)
+        avg_chars = int(total_chars / len(chunks_out)) if chunks_out else 0
+        weird_chars = 0
+        tiny_chunks = 0
+        for ch in chunks_out:
+            t = ch["text"]
+            if ch["chars"] < 35:
+                tiny_chunks += 1
+            weird_chars += t.count("\ufffd") + len(re.findall(r"[^\w\s\u0E00-\u0E7F.,:;!?()\[\]{}\"'/\-+*=%฿$&@#<>|•·–]", t))
+
+        noise_ratio = round((weird_chars / max(1, total_chars)) * 100, 2)
+        warnings: list[str] = []
+        if not chunks_out and not has_sql_table and doc["status"] == "ready":
+            warnings.append("ไม่พบชิ้นข้อความในดัชนีค้นหา แนะนำให้กด Rebuild หรืออัปโหลดใหม่")
+        if not has_sql_table and doc["pages"] > 0 and total_chars / max(1, doc["pages"]) < 60:
+            warnings.append("ปริมาณตัวอักษรเฉลี่ยต่อหน้าน้อยมาก (ภาพสแกนอาจเบลอ มืด หรือเป็นรูปกราฟส่วนใหญ่)")
+        if noise_ratio > 3.5:
+            warnings.append(f"พบอักขระพิเศษ/สัญลักษณ์แปลกปลอมค่อนข้างสูง ({noise_ratio}%) ควรตรวจเช็กข้อความด้านล่าง")
+        if not has_sql_table and tiny_chunks > max(3, len(chunks_out) // 2):
+            warnings.append(f"พบชิ้นข้อความสั้นผิดปกติ ({tiny_chunks} ชิ้น) อาจเกิดจากหัวกระดาษ/ท้ายกระดาษแยกตัว")
+
+        return {
+            "document": {
+                "id": doc["id"],
+                "filename": doc["filename"],
+                "kind": doc["kind"],
+                "source_url": doc["source_url"],
+                "pages": doc["pages"],
+                "ocr_pages": doc["ocr_pages"],
+                "chunks_count": len(chunks_out),
+                "ocr_model": doc["ocr_model"],
+                "embedding_model": doc["embedding_model"],
+                "has_file": bool(doc["stored_path"] and os.path.isfile(doc["stored_path"])),
+            },
+            "quality": {
+                "total_chars": total_chars,
+                "avg_chunk_chars": avg_chars,
+                "noise_percent": noise_ratio,
+                "tiny_chunks": tiny_chunks,
+                "status": "warn" if warnings else "good",
+                "warnings": warnings,
+            },
+            "chunks": chunks_out,
+        }
+
 
     def count(self) -> int:
         with db() as c:
@@ -227,7 +448,6 @@ class KnowledgeBase:
             old_path = existing["stored_path"]
             try:
                 self._open().delete(where={"doc_id": doc_id})
-                delete_doc_from_fts(doc_id)
             except Exception:
                 pass
             with db() as c:
@@ -407,7 +627,6 @@ class KnowledgeBase:
         try:
             self._open().delete(where={"doc_id": doc_id})
             self.tables.drop_doc(doc_id)
-            delete_doc_from_fts(doc_id)
         except Exception:
             log.warning("kb_cleanup_failed", extra={"fields": {"doc": doc_id}})
         self._set(doc_id, status="failed", error=message)
@@ -415,26 +634,119 @@ class KnowledgeBase:
     def _splitter(self):
         return RecursiveCharacterTextSplitter(chunk_size=self.chunk_size, chunk_overlap=self.chunk_overlap)
 
+    _ORG_HEADING_RE = re.compile(
+        r"^\s*((?:ส่วน|ฝ่าย|ศูนย์|สำนักงาน|สำนัก|กอง|กลุ่มงาน|สายงาน|แผนก)[^\n|]{3,85})\s*$"
+    )
+
+    @classmethod
+    def _split_preserving_table_headers_and_org(cls, text: str, splitter, active_org: str = "") -> tuple[list[str], str]:
+        """หั่นข้อความเป็น Chunks โดย:
+        1) หากตาราง Markdown ถูกตัดแบ่งข้าม Chunk จะแนบหัวตารางกำกับไว้ที่หัว Chunk ถัดไปอัตโนมัติ
+        2) จดจำหัวข้อสังกัด/หน่วยงานล่าสุด (เช่น 'ส่วนขายและบริการลูกค้า สุราษฎร์ธานี') ส่งต่อไปยัง Chunk และหน้าถัดไป"""
+        norm_text = normalize_broken_thai_pdf_text(text)
+        raw_chunks = [c.strip() for c in splitter.split_text(norm_text) if c.strip()]
+        if not raw_chunks:
+            return [], active_org
+
+        table_headers = []
+        lines = norm_text.splitlines()
+        pos = 0
+        for i in range(len(lines) - 1):
+            l1 = lines[i].strip()
+            l2 = lines[i + 1].strip()
+            if l1.startswith("|") and l1.endswith("|") and re.match(r"^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|$", l2):
+                table_headers.append((pos, f"{l1}\n{l2}"))
+            pos += len(lines[i]) + 1
+
+        out_chunks = []
+        search_from = 0
+        current_org = active_org
+
+        for ch in raw_chunks:
+            ch_lines = ch.splitlines()
+            first_line = ch_lines[0].strip() if ch_lines else ""
+
+            # ตรวจหาหัวข้อหน่วยงานภายใน Chunk นี้
+            found_orgs_in_chunk = []
+            for ln in ch_lines:
+                s_ln = ln.strip()
+                if not s_ln or re.match(r"^\d+\s+", s_ln):
+                    continue
+                m_org = cls._ORG_HEADING_RE.match(s_ln)
+                if m_org and not any(w in s_ln for w in ("นักบริหาร", "นักปฏิบัติการ", "นายช่าง", "พนักงาน", "วิศวกร")):
+                    found_orgs_in_chunk.append(m_org.group(1).strip())
+
+            # หาก Chunk นี้เป็นรายการต่อเนื่องที่ยังไม่มีชื่อสังกัดตัวเอง ให้แปะสังกัดต่อเนื่องจาก Chunk/หน้าก่อนหน้าไว้ด้านบน
+            prefix_parts = []
+            if current_org and not found_orgs_in_chunk and current_org not in ch:
+                prefix_parts.append(f"[สังกัดต่อเนื่อง: {current_org}]")
+
+            if found_orgs_in_chunk:
+                current_org = found_orgs_in_chunk[-1]
+
+            has_sep = any(
+                re.match(r"^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|$", ln.strip())
+                for ln in ch_lines[:3]
+            )
+            if table_headers and first_line.startswith("|") and not has_sep:
+                idx_in_text = norm_text.find(ch[: min(40, len(ch))], search_from)
+                if idx_in_text == -1:
+                    idx_in_text = norm_text.find(ch[: min(40, len(ch))])
+                if idx_in_text != -1:
+                    search_from = idx_in_text
+                    active_hdr = None
+                    for h_pos, hdr_str in table_headers:
+                        if h_pos <= idx_in_text:
+                            active_hdr = hdr_str
+                        else:
+                            break
+                    if active_hdr and active_hdr not in ch:
+                        prefix_parts.append(active_hdr)
+
+            if prefix_parts:
+                ch = "\n".join(prefix_parts) + "\n" + ch
+            out_chunks.append(ch)
+
+        return out_chunks, current_org
+
     def _text_items(self, doc_id, filename, extracted) -> list:
         splitter, items = self._splitter(), []
+        active_org = ""
         for loc, text in extracted.sections:
             source = f"{filename} ({loc})" if loc else filename
             meta = {"doc_id": doc_id, "filename": filename, "source": source}
             m_page = re.search(r"(\d+)", loc or "")
             if m_page:
                 meta["page"] = int(m_page.group(1))
-            for piece in splitter.split_text(text):
+            pieces, active_org = self._split_preserving_table_headers_and_org(text, splitter, active_org=active_org)
+            for piece in pieces:
                 if piece.strip():
                     items.append((piece, piece, dict(meta)))
         return items
 
-    def _table_items(self, doc_id, filename, path, ext) -> tuple[list, str]:
-        sheets = extract_tables(path, ext)
+    def _table_items(self, doc_id, filename, path, ext, pre_sheets: list | None = None) -> tuple[list, str]:
+        sheets = pre_sheets if pre_sheets is not None else extract_tables(path, ext)
+        self.tables.drop_doc(doc_id)
         if not sheets:
             raise ExtractError("ไม่พบข้อมูลตารางในไฟล์ (ต้องมีแถวหัวคอลัมน์)")
         splitter, items, notes = self._splitter(), [], []
         for idx, (label, header, rows) in enumerate(sheets, 1):
             t = self.tables.create(doc_id, idx, filename, label, header, rows)
+        from db import pop_pending_excel_dict, set_table_column_descriptions
+        pending_dict = pop_pending_excel_dict(path) if path else {}
+        norm_pending = {re.sub(r"[\s_]+", "", k.lower()): v for k, v in pending_dict.items()}
+
+        for idx, (label, header, rows) in enumerate(sheets, 1):
+            t = self.tables.create(doc_id, idx, filename, label, header, rows)
+            if norm_pending:
+                matched_desc = {}
+                for col_n in t["columns"]:
+                    nk = re.sub(r"[\s_]+", "", str(col_n).lower())
+                    if nk in norm_pending:
+                        matched_desc[col_n] = norm_pending[nk]
+                if matched_desc:
+                    set_table_column_descriptions(t["name"], matched_desc)
+
             note = f"ตาราง {t['name']}{' ' + label if label else ''} {len(t['rows']):,} แถว"
             if t["narrative"]:
                 note += " บรรยาย: " + ", ".join(t["columns"][j] for j in t["narrative"])
@@ -443,30 +755,53 @@ class KnowledgeBase:
             key = t["key"]
             for i, r in enumerate(t["rows"], 1):
                 ident = f"{t['columns'][key]}: {r[key]} | " if key is not None and r[key] else ""
-                for j in t["narrative"]:
-                    if not r[j]:
-                        continue
-                    for piece in splitter.split_text(f"{ident}{t['columns'][j]}: {r[j]}"):
-                        items.append((piece, f"[ตาราง {t['name']} _row={i}] {piece}",
-                                      {"doc_id": doc_id, "filename": filename, "source": f"{where} แถว {i}"}))
-        limit = int(get_env("MAX_NARRATIVE_CHUNKS", "20000") or 20000)
+                # ยุบรวมคอลัมน์ข้อความบรรยายของแถวเดียวกันเป็นก้อนเดียวก่อนหั่น (ลดจำนวน Chunk ลงหลายเท่าและได้บริบทครบทั้งแถว)
+                row_parts = [f"{t['columns'][j]}: {r[j]}" for j in t["narrative"] if j != key and r[j]]
+                if not row_parts:
+                    continue
+                combined_row_text = ident + " | ".join(row_parts)
+                for piece in splitter.split_text(combined_row_text):
+                    items.append((piece, f"[ตาราง {t['name']} _row={i}] {piece}",
+                                  {"doc_id": doc_id, "filename": filename, "source": f"{where} แถว {i}"}))
+        limit = int(get_env("MAX_NARRATIVE_CHUNKS", "60000") or 60000)
         if len(items) > limit:
             raise ExtractError(f"ข้อความบรรยายมีมากเกินกำหนด ({len(items):,} ชิ้น) กรุณาแบ่งไฟล์")
         return items, " | ".join(notes)
 
-    def _add_vectors(self, doc_id, items) -> None:
+
+    def _add_vectors(self, doc_id, items) -> int:
         if not items:
-            return
+            return 0
+        t_emb = time.perf_counter()
         col, emb = self._open(), self._embedder()
-        for i in range(0, len(items), 64):
+        # ลบเวกเตอร์ชุดเก่าของเอกสารนี้ออกก่อนเสมอ ป้องกัน ChromaDB ค้างข้อความรุ่นเก่าตอน Rebuild
+        try:
+            col.delete(where={"doc_id": doc_id})
+        except Exception:
+            pass
+        total = len(items)
+        for i in range(0, total, 64):
             batch = items[i:i + 64]
-            col.add(ids=[f"{doc_id}:{i + k}" for k in range(len(batch))],
-                    documents=[b[1] for b in batch],
-                    embeddings=emb.embed_documents([b[0] for b in batch]),
-                    metadatas=[b[2] for b in batch])
+            done_cnt = min(i + len(batch), total)
+            pct = 70 + int((done_cnt / total) * 25)
+            self._progress[doc_id] = {
+                "stage": "embedding",
+                "current": done_cnt,
+                "total": total,
+                "percent": pct,
+                "label": f"สร้างเวกเตอร์ ({done_cnt}/{total} ชิ้น)",
+            }
+            col.upsert(
+                ids=[f"{doc_id}:{i + k}" for k in range(len(batch))],
+                documents=[b[1] for b in batch],
+                embeddings=emb.embed_documents([b[0] for b in batch]),
+                metadatas=[b[2] for b in batch],
+            )
+        return max(1, int((time.perf_counter() - t_emb) * 1000))
 
     def _ingest(self, doc_id: str) -> None:
         started = time.perf_counter()
+        self._progress[doc_id] = {"stage": "starting", "percent": 5, "label": "เริ่มต้นอ่านไฟล์..."}
         try:
             with db() as c:
                 row = c.execute("SELECT filename, stored_path, source_url, note FROM documents "
@@ -476,38 +811,63 @@ class KnowledgeBase:
             path, filename = row["stored_path"], row["filename"]
             source_url = row["source_url"] or ""
             ext = os.path.splitext(path)[1].lower()
-            pages = ocr_pages = 0
-            note = None
+            pages = ocr_pages = ocr_ms = 0
+            ocr_model_label = ""
+            note = row["note"]
+
+            def _on_extract_progress(stage: str, cur: int, tot: int, label: str):
+                ratio = (cur / tot) if tot > 0 else 0.0
+                pct = 8 + int(ratio * 60)
+                self._progress[doc_id] = {
+                    "stage": stage,
+                    "current": cur,
+                    "total": tot,
+                    "percent": min(68, max(8, pct)),
+                    "label": label,
+                }
+
             if ext in TABLE_EXTS:
+                t_tbl = time.perf_counter()
+                self._progress[doc_id] = {"stage": "table", "percent": 25, "label": "กำลังนำเข้าตาราง SQL..."}
                 items, note = self._table_items(doc_id, filename, path, ext)
+                ocr_ms = max(1, int((time.perf_counter() - t_tbl) * 1000))
+                ocr_model_label = "sql-table"
             else:
-                extracted = extract_text(path, ext)
+                extracted = extract_text(path, ext, on_progress=_on_extract_progress)
+                # --- หากในไฟล์ PDF/DOCX มีตารางโครงสร้างชัดเจน ให้นำเข้า SQLite (tables.sqlite) อัตโนมัติ ---
+                if getattr(extracted, "auto_tables", None) and getattr(self, "tables", None) is not None:
+                    try:
+                        _, tbl_note = self._table_items(doc_id, filename, path, ext, pre_sheets=extracted.auto_tables)
+                        if tbl_note:
+                            note = f"{note} | {tbl_note}" if note else tbl_note
+                    except Exception as e:
+                        log.warning("auto_table_skip", extra={"fields": {"err": str(e)}})
+
                 items = self._text_items(doc_id, filename, extracted)
+
                 pages, ocr_pages = extracted.pages, extracted.ocr_pages
+                ocr_ms = extracted.extract_ms
+                ocr_model_label = extracted.ocr_engine if ocr_pages > 0 else "direct-text"
                 if not items:
                     raise ExtractError("ไม่พบข้อความในไฟล์ (ไฟล์ว่าง หรือเป็นภาพที่ OCR อ่านไม่ได้)")
 
-                current_note = row["note"] or ""
-                if ocr_pages > 0 and getattr(extracted, "ocr_engine", None):
-                    ocr_tag = f"OCR: {extracted.ocr_engine}"
-                    if ocr_tag not in current_note:
-                        note = f"{current_note} | {ocr_tag}".strip(" |") if current_note else ocr_tag
-                    else:
-                        note = current_note
-                else:
-                    note = row["note"]
+            self._progress[doc_id] = {
+                "stage": "embedding",
+                "current": 0,
+                "total": len(items),
+                "percent": 70,
+                "label": f"กำลังสร้างเวกเตอร์ (0/{len(items)} ชิ้น)...",
+            }
+            embed_ms = self._add_vectors(doc_id, items)
 
-            self._add_vectors(doc_id, items)
+            self._progress[doc_id] = {"stage": "fts", "percent": 97, "label": "กำลังสร้างดัชนีคำค้น Hybrid FTS5..."}
             fts_chunks = [
-                {
-                    "chunk_id": f"{doc_id}:{idx}",
-                    "page": b[2].get("page", ""),
-                    "text": b[1],
-                }
+                {"chunk_id": f"{doc_id}:{idx}", "page": b[2].get("page", ""), "text": b[1]}
                 for idx, b in enumerate(items)
             ]
             index_chunks_to_fts(doc_id, filename, fts_chunks, source_url=source_url)
 
+            total_ms = max(1, int((time.perf_counter() - started) * 1000))
             emb_label = embedding_id()
             self._set(
                 doc_id,
@@ -517,16 +877,22 @@ class KnowledgeBase:
                 pages=pages,
                 ocr_pages=ocr_pages,
                 note=note,
+                ocr_model=ocr_model_label,
                 embedding_model=emb_label,
+                ocr_ms=ocr_ms,
+                embed_ms=embed_ms,
+                total_ms=total_ms,
             )
             log.info("kb_ingested", extra={"fields": {
                 "doc": doc_id, "chunks": len(items), "ocr_pages": ocr_pages,
-                "ms": int((time.perf_counter() - started) * 1000)}})
+                "ocr_ms": ocr_ms, "embed_ms": embed_ms, "ms": total_ms}})
         except ExtractError as e:
             self._fail(doc_id, str(e))
         except Exception:
             log.exception("kb_ingest_error", extra={"fields": {"doc": doc_id}})
             self._fail(doc_id, "ประมวลผลไม่สำเร็จ กรุณาลองใหม่ หรือแจ้งผู้ดูแลระบบ")
+        finally:
+            self._progress.pop(doc_id, None)
 
     # ---------- เริ่มระบบ / ปิดระบบ ----------
     def start(self) -> None:
@@ -569,10 +935,6 @@ class KnowledgeBase:
         shutil.rmtree(self.chroma_dir, ignore_errors=True)
         self.tables.reset()
         with db() as c:
-            try:
-                c.execute("DELETE FROM kb_chunks_fts")
-            except Exception:
-                pass
             ids = [r["id"] for r in c.execute(
                 "SELECT id FROM documents WHERE stored_path IS NOT NULL ORDER BY created_at")]
             c.execute("UPDATE documents SET status = 'processing', error = NULL, chunks = 0, note = NULL, "
@@ -880,6 +1242,10 @@ class KnowledgeBase:
         return self.get_settings_view()
 
     def rebuild_online(self) -> int:
+        try:
+            self._open()
+        except Exception:
+            pass
         with self._lock:
             if self._client is not None and self._col is not None:
                 try:
@@ -890,10 +1256,6 @@ class KnowledgeBase:
             self._emb = None
 
         with db() as c:
-            try:
-                c.execute("DELETE FROM kb_chunks_fts")
-            except Exception:
-                pass
             ids = [
                 r["id"]
                 for r in c.execute(
@@ -919,7 +1281,6 @@ class KnowledgeBase:
             )
         try:
             self._open().delete(where={"doc_id": doc_id})
-            delete_doc_from_fts(doc_id)
         except Exception:
             pass
         self._executor.submit(self._ingest, doc_id)

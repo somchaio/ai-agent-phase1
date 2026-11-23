@@ -1,14 +1,22 @@
+# Virtual Environment & Python Cache
 venv/
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Secrets & Environment (อนุญาตเฉพาะไฟล์ตัวอย่าง .env.example)
 .env
 .env.*
 !.env.example
+
+# Databases, Vector Store, Uploads & Avatars
 data/
-uploads/
-chroma_kb/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+probe*.txt
+
+# Docker Export Tarballs
+*.tar
+*.tar.gz

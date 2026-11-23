@@ -120,13 +120,16 @@
               <thead>
                 <tr>
                   <th class="col-name">ชื่อไฟล์</th>
-                  <th class="col-status">สถานะ</th>
+                  <th class="col-status">สถานะ / ความคืบหน้า</th>
                   <th class="col-chunks">ข้อมูล / ตาราง</th>
+                  <th class="col-models">โมเดล &amp; เวลาที่ใช้</th>
                   <th class="col-owner">ผู้อัปโหลด</th>
                   <th class="col-date">วันที่</th>
                   <th class="col-act"></th>
                 </tr>
               </thead>
+
+
               <tbody id="kb-rows-files"></tbody>
             </table>
           </div>
@@ -166,14 +169,16 @@
             <table class="kb-table">
               <thead>
                 <tr>
-                  <th class="col-name">หัวข้อประกาศ / ลิงก์ต้นฉบับ</th>
-                  <th class="col-status">สถานะ</th>
-                  <th class="col-chunks">หมวด / ชิ้นข้อมูล</th>
-                  <th class="col-owner">ผู้ดึงข้อมูล</th>
-                  <th class="col-date">วันที่ดึง</th>
+                  <th class="col-name">ชื่อไฟล์</th>
+                  <th class="col-status">สถานะ / ความคืบหน้า</th>
+                  <th class="col-chunks">ข้อมูล / ตาราง</th>
+                  <th class="col-models">โมเดล &amp; เวลาที่ใช้</th>
+                  <th class="col-owner">ผู้อัปโหลด</th>
+                  <th class="col-date">วันที่</th>
                   <th class="col-act"></th>
                 </tr>
               </thead>
+
               <tbody id="kb-rows-web"></tbody>
             </table>
           </div>
@@ -246,10 +251,10 @@
 
           <form id="settings-form" class="st-grid">
             <div class="kb-card">
-              <div class="st-head-between">
+              <!-- <div class="st-head-between">
                 <span class="kb-card-title">1. โมเดลภาษา (LLM)</span>
                 <button type="button" id="st-test-llm-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ LLM</button>
-              </div>
+              </div> -->
               <div id="st-test-llm-res" class="st-test-res" hidden></div>
 
               <div class="st-row">
@@ -309,7 +314,7 @@
               <div class="st-head-between">
                 <span class="kb-card-title">2. Embedding, Hybrid Search &amp; การแบ่งชิ้นข้อความ (Chunking)</span>
                 <div class="st-btn-group">
-                  <button type="button" id="st-test-emb-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ Embedding</button>
+                  <!-- <button type="button" id="st-test-emb-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ Embedding</button> -->
                   <button type="button" id="st-preset-btn" class="btn-secondary">ใช้ค่าแนะนำ (500 / 50 / 5)</button>
                 </div>
               </div>
@@ -396,7 +401,7 @@
               <div class="st-row">
                 <label for="st-ocr-provider">วิธีอ่านหน้า PDF สแกน (OCR Engine ที่ใช้งานอยู่)</label>
                 <select id="st-ocr-provider">
-                  <option value="openthai"></option>
+                  <option value="openthai">OpenThai 2.1 OCR Text ในเครื่อง (ONNX 6.6MB — รองรับฟอนต์ไม่มีหัว &amp; 2-3 คอลัมน์)</option>
                   <option value="tesseract">Tesseract OCR ในเครื่อง (tha+eng)</option>
                   <option value="vision">Vision LLM ผ่าน Matcha (แนะนำ: ict-vllm/typhoon-ocr-1-5)</option>
                 </select>
@@ -501,16 +506,25 @@
         <button type="button" id="close-conn-modal" class="modal-close">✕</button>
       </div>
       <input type="hidden" id="conn-id">
-      <div class="modal-row-between">
-        <span>Connection Type</span>
-        <strong>External</strong>
-      </div>
-      <div class="st-row">
-        <label for="conn-url">URL</label>
+      <input type="hidden" id="conn-category">
+      <div class="st-row" id="conn-url-row">
+        <label for="conn-url">API Base URL / Endpoint</label>
         <input id="conn-url" type="url" placeholder="ระบุ API Base URL">
       </div>
-      <div class="st-row">
-        <label for="conn-key">Auth (Bearer Token / API Key)</label>
+      <div class="st-row" id="conn-model-row" hidden>
+        <label for="conn-model">โมเดลที่ใช้ทดสอบ / ค่าเริ่มต้น (Model)</label>
+        <input id="conn-model" type="text" placeholder="เช่น gpt-4o-mini หรือ bge-m3">
+      </div>
+      <div class="st-row" id="conn-header-row" hidden>
+        <label for="conn-auth-header">ชื่อ HTTP Header สำหรับส่ง API Key (เช่น api-key หรือ Authorization)</label>
+        <input id="conn-auth-header" type="text" placeholder="api-key">
+      </div>
+      <div class="st-row" id="conn-resource-row" hidden>
+        <label for="conn-resource-id">Resource ID สำหรับทดสอบ CKAN Data API (เช่น 2ed9b52e-...)</label>
+        <input id="conn-resource-id" type="text" placeholder="ระบุรหัสทรัพยากร (resource_id) จาก data.go.th">
+      </div>
+      <div class="st-row" id="conn-key-row">
+        <label for="conn-key">Auth (API Key / User Token)</label>
         <div class="pw-wrap">
           <input id="conn-key" type="password" placeholder="เว้นว่างไว้หากใช้คีย์เดิมในระบบ">
           <button type="button" id="toggle-conn-key" class="pw-eye" title="แสดง/ซ่อน API Key">👁</button>
@@ -520,9 +534,13 @@
         <span>API Type</span>
         <span id="conn-api-type" class="meta">Chat Completions</span>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="cancel-conn-btn" class="btn-secondary">Cancel</button>
-        <button type="submit" class="primary">Save</button>
+      <div id="modal-conn-test-res" class="st-test-res" hidden></div>
+      <div class="modal-foot-between">
+        <button type="button" id="test-conn-modal-btn" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ</button>
+        <div class="st-btn-group">
+          <button type="button" id="cancel-conn-btn" class="btn-secondary">Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
       </div>
     </form>
   </div>

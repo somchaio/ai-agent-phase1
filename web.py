@@ -547,6 +547,8 @@ def _own_chat(conn, chat_id: str, user_id: int):
 
 
 def _agent_to_route(agent_str: str, tools_list: list[str]) -> str:
+    if any(t in tools_list for t in ("query_data_api", "search_ckan_datasets", "list_data_apis")):
+        return "data-api"
     if "query_table" in tools_list or "list_tables" in tools_list:
         return "sql"
     if "research" in agent_str or "web_search" in tools_list:
@@ -581,11 +583,13 @@ def chat_messages(chat_id: str, user: dict = Depends(current_user)) -> list[dict
     with db() as c:
         _own_chat(c, chat_id, user["id"])
         rows = c.execute(
-            "SELECT role, content, agent, tools, ask_web, "
-            "COALESCE(sources, '[]') AS sources, COALESCE(stopped, 0) AS stopped, created_at "
-            "FROM messages WHERE chat_id = ? ORDER BY id",
-            (chat_id,),
-        ).fetchall()
+       "SELECT id, role, content, agent, tools, ask_web, "
+       "COALESCE(sources, '[]') AS sources, COALESCE(stopped, 0) AS stopped, "
+       "COALESCE(rating, 0) AS rating, COALESCE(feedback_note, '') AS feedback_note, created_at "
+       "FROM messages WHERE chat_id = ? ORDER BY id",
+       (chat_id,),
+   ).fetchall()
+
     out = []
     for r in rows:
         tools_list = json.loads(r["tools"] or "[]")
@@ -604,6 +608,9 @@ def chat_messages(chat_id: str, user: dict = Depends(current_user)) -> list[dict
                 "ask_web": bool(r["ask_web"]),
                 "sources": sources_list,
                 "stopped": bool(r["stopped"]),
+                "id": r["id"],
+                "rating": int(r["rating"] or 0),
+                "feedback_note": r["feedback_note"] or "",
             }
         )
     return out
@@ -729,29 +736,29 @@ async def send_stream(body: SendRequest, request: Request, user: dict = Depends(
 
     cancel_ev = threading.Event()
 
-    def _persist_assistant(content: str, agent_name: str, tools_used: list, ask_web: bool, sources: list, stopped: bool):
+    def _persist_assistant(content: str, agent_name: str, tools_used: list, ask_web: bool, sources: list, stopped: bool) -> int | None:
         if not content.strip():
-            return
+            return None
         now_save = time.time()
         try:
             with db() as c:
                 c.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now_save, chat_id))
-                c.execute(
-                    "INSERT INTO messages (chat_id, role, content, agent, tools, ask_web, sources, stopped, created_at) "
-                    "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        chat_id,
-                        content,
-                        agent_name,
-                        json.dumps(tools_used, ensure_ascii=False),
-                        int(ask_web),
-                        json.dumps(sources, ensure_ascii=False),
-                        int(stopped),
-                        now_save,
-                    ),
-                )
+                cur = c.execute(
+            "INSERT INTO messages (chat_id, role, content, agent, tools, ask_web, sources, stopped, created_at) "
+            "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
+            (   chat_id,
+                content,
+                agent_name,
+                json.dumps(tools_used, ensure_ascii=False),
+                int(ask_web),
+                json.dumps(sources, ensure_ascii=False),
+                int(stopped),
+                now_save,
+            ),
+            )
+            return cur.lastrowid
         except sqlite3.Error:
-            pass
+            return None
 
     async def event_generator() -> AsyncGenerator[str, None]:
         accumulated = ""
@@ -809,7 +816,8 @@ async def send_stream(body: SendRequest, request: Request, user: dict = Depends(
                 route_val = getattr(res, "route", "") or _agent_to_route(agent_name, tools_used)
                 yield _sse_pack("token", {"delta": accumulated})
 
-            _persist_assistant(accumulated, agent_name, tools_used, ask_web, sources, False)
+            # _persist_assistant(accumulated, agent_name, tools_used, ask_web, sources, False)
+            msg_id = _persist_assistant(accumulated, agent_name, tools_used, ask_web, sources, False)
             log.info("web_chat_stream", extra={"fields": {
                 "user": user["id"], "agent": agent_name, "tools": tools_used,
                 "ms": int((time.perf_counter() - started) * 1000)}})
@@ -817,6 +825,7 @@ async def send_stream(body: SendRequest, request: Request, user: dict = Depends(
                 "done",
                 {
                     "chat_id": chat_id,
+                    "message_id": msg_id,
                     "title": title,
                     "answer": accumulated,
                     "agent": agent_name,
@@ -868,6 +877,63 @@ def delete_chat(chat_id: str, request: Request, user: dict = Depends(current_use
     request.app.state.agent.reset(_thread(chat_id))
     return {"deleted": chat_id}
 
+class MessageFeedbackRequest(BaseModel):
+    rating: int = Field(ge=-1, le=1)  # 1 = ถูกต้อง (👍), -1 = ต้องปรับปรุง (👎), 0 = ยกเลิก
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/messages/{message_id}/feedback")
+def save_message_feedback(
+    message_id: int,
+    body: MessageFeedbackRequest,
+    user: dict = Depends(current_user),
+) -> dict:
+    """บันทึกผลประเมินคุณภาพคำตอบ (👍/👎 และหมายเหตุ) ของผู้ใช้"""
+    ensure_phase2_columns()
+    with db() as c:
+        row = c.execute(
+            "SELECT m.id FROM messages m JOIN chats ch ON ch.id = m.chat_id "
+            "WHERE m.id = ? AND m.role = 'assistant' AND (ch.user_id = ? OR ? = 1)",
+            (message_id, user["id"], int(bool(user["is_admin"]))),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="ไม่พบข้อความนี้")
+        c.execute(
+            "UPDATE messages SET rating = ?, feedback_note = ? WHERE id = ?",
+            (body.rating, body.note.strip(), message_id),
+        )
+    return {"ok": True, "message_id": message_id, "rating": body.rating, "note": body.note.strip()}
+
+
+@router.get("/qa-feedback")
+def admin_list_qa_feedback(user: dict = Depends(current_user)) -> dict:
+    """สรุปสถิติความแม่นยำคำตอบและรายการคำถามที่ได้รับแจ้งว่าต้องปรับปรุง (สำหรับ Admin)"""
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    ensure_phase2_columns()
+    with db() as c:
+        up_cnt = c.execute("SELECT COUNT(*) FROM messages WHERE role='assistant' AND rating = 1").fetchone()[0]
+        down_cnt = c.execute("SELECT COUNT(*) FROM messages WHERE role='assistant' AND rating = -1").fetchone()[0]
+        rows = c.execute(
+            """
+            SELECT m.id, m.chat_id, m.content AS answer, m.agent, m.rating, m.feedback_note, m.created_at,
+                   u.username,
+                   (SELECT prev.content FROM messages prev
+                    WHERE prev.chat_id = m.chat_id AND prev.id < m.id AND prev.role = 'user'
+                    ORDER BY prev.id DESC LIMIT 1) AS question
+            FROM messages m
+            JOIN chats ch ON ch.id = m.chat_id
+            JOIN users u ON u.id = ch.user_id
+            WHERE m.role = 'assistant' AND m.rating != 0
+            ORDER BY m.rating ASC, m.id DESC
+            LIMIT 50
+            """
+        ).fetchall()
+    return {
+        "good_count": up_cnt,
+        "bad_count": down_cnt,
+        "items": [dict(r) for r in rows],
+    }
 
 # ---------------------------------------------------------------
 # Knowledge (รองรับมุมมองแยก Admin / User และแสดงโมเดล Embedding)
@@ -1050,6 +1116,67 @@ def knowledge_delete(doc_id: str, request: Request, user: dict = Depends(current
     delete_doc_from_fts(doc_id)
     return {"deleted": doc_id}
 
+@router.get("/knowledge/{doc_id}/file")
+def knowledge_open_original_file(
+    doc_id: str,
+    request: Request,
+    download: bool = False,
+    user: dict = Depends(current_user),
+):
+    """เปิดดูหรือดาวน์โหลดไฟล์ต้นฉบับที่เก็บไว้ในคลังความรู้ (เฉพาะ Admin)"""
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่เปิดหรือดาวน์โหลดไฟล์ต้นฉบับได้")
+    import mimetypes
+    from urllib.parse import quote
+
+
+    kb = request.app.state.kb
+    doc = kb.get_document(doc_id) if re.fullmatch(CHAT_ID_PATTERN, doc_id) else None
+    if not doc or not doc.get("stored_path") or not os.path.isfile(doc["stored_path"]):
+        raise HTTPException(status_code=404, detail="ไม่พบไฟล์ต้นฉบับบนเซิร์ฟเวอร์")
+
+    stored_path = doc["stored_path"]
+    filename = doc["filename"] or "document"
+    ext = os.path.splitext(stored_path)[1].lower()
+
+    mime_map = {
+        ".pdf": "application/pdf",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".txt": "text/plain; charset=utf-8",
+        ".md": "text/plain; charset=utf-8",
+        ".markdown": "text/plain; charset=utf-8",
+        ".csv": "text/csv; charset=utf-8",
+    }
+    media_type = mime_map.get(ext) or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    inline_allowed = ext in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".md", ".markdown") and not download
+    disp_type = "inline" if inline_allowed else "attachment"
+    encoded_name = quote(filename)
+
+    headers = {
+        "Content-Disposition": f"{disp_type}; filename*=UTF-8''{encoded_name}",
+        "X-Content-Type-Options": "nosniff",
+    }
+    return FileResponse(stored_path, media_type=media_type, headers=headers)
+
+
+@router.get("/knowledge/{doc_id}/inspect")
+def knowledge_inspect_document(
+    doc_id: str,
+    request: Request,
+    user: dict = Depends(current_user),
+) -> dict:
+    """ดูข้อความที่สกัดได้จาก OCR รายชิ้น (Chunks) พร้อมผลตรวจสุขภาพข้อมูล"""
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้นที่ตรวจสอบข้อมูลเชิงลึกได้")
+    kb = request.app.state.kb
+    info = kb.inspect_document_chunks(doc_id) if re.fullmatch(CHAT_ID_PATTERN, doc_id) else None
+    if not info:
+        raise HTTPException(status_code=404, detail="ไม่พบเอกสารนี้")
+    return info
+
 
 # ---------------------------------------------------------------
 # Settings & Connections Management (รวม Tavily + Custom Gateways + SMTP)
@@ -1075,7 +1202,7 @@ class SettingsUpdateRequest(BaseModel):
     kb_max_distance: float = 0.67
     search_mode: str = Field(default="hybrid", pattern="^(hybrid|vector|keyword)$")
     hybrid_alpha: float = Field(default=0.65, ge=0.0, le=1.0)
-    ocr_provider: str = "tesseract"
+    ocr_provider: str = Field(default="openthai", pattern="^(tesseract|openthai|vision)$")
     ocr_vision_model: str = "ict-vllm/typhoon-ocr-1-5"
     search_allowed_domains: str = ""
     crawl_domains: list[str] = Field(default_factory=list)
@@ -1265,15 +1392,43 @@ class ConnectionEditRequest(BaseModel):
     api_key: str | None = None
     name: str | None = None
     default_model: str | None = None
+    auth_header: str | None = None
+    resource_id: str | None = None
 
 
 class CustomConnectionCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
-    url: str = Field(min_length=4, max_length=250)
+    url: str = Field(min_length=4, max_length=300)
     api_key: str = ""
     api_type: str = "OpenAI-Compatible Gateway"
-    category: str = Field(default="llm", pattern="^(llm|web_search)$")
-    default_model: str = "gpt-4o-mini"
+    category: str = Field(default="llm", pattern="^(llm|embedding|web_search|data_api)$")
+    default_model: str = ""
+    auth_header: str = ""
+    resource_id: str = ""
+
+
+class SingleConnectionTestRequest(BaseModel):
+    conn_id: str = ""
+    category: str = Field(default="llm", pattern="^(llm|embedding|web_search|data_api)$")
+    url: str = ""
+    api_key: str = ""
+    model: str = ""
+    auth_header: str = ""
+    resource_id: str = ""
+
+
+@router.post("/settings/connections/test")
+def settings_test_single_connection(
+    body: SingleConnectionTestRequest,
+    user: dict = Depends(current_user),
+) -> dict:
+    if not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    from providers import test_single_connection
+    try:
+        return test_single_connection(body.model_dump())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"เชื่อมต่อไม่สำเร็จ: {e}")
 
 
 @router.post("/settings/connections")
@@ -1287,15 +1442,23 @@ def settings_add_connection(
     ext = get_extended_settings()
     custom_list = list(ext.get("custom_connections") or [])
     new_id = "gw_" + uuid.uuid4().hex[:8]
+    default_api_type = {
+        "llm": "OpenAI-Compatible LLM Gateway",
+        "embedding": "OpenAI-Compatible Embedding Gateway",
+        "web_search": "Web Search / Crawling API",
+        "data_api": f"Data API (GET Header: {body.auth_header or 'api-key'})",
+    }.get(body.category, body.api_type.strip())
     custom_list.append(
         {
             "id": new_id,
             "name": body.name.strip(),
             "url": body.url.strip(),
             "api_key": body.api_key.strip(),
-            "api_type": body.api_type.strip(),
+            "api_type": default_api_type,
             "category": body.category,
             "default_model": body.default_model.strip(),
+            "auth_header": body.auth_header.strip(),
+            "resource_id": body.resource_id.strip(),
         }
     )
     save_extended_settings({"custom_connections": custom_list})
@@ -1314,12 +1477,17 @@ def settings_update_connection(
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
     try:
         view = request.app.state.kb.update_connection(
-            conn_id, body.url, body.api_key, name=body.name, default_model=body.default_model
+            conn_id,
+            body.url,
+            body.api_key,
+            name=body.name,
+            default_model=body.default_model,
+            auth_header=body.auth_header,
+            resource_id=body.resource_id,
         )
         return {**view, **_safe_ext_view()}
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
-
 
 @router.delete("/settings/connections/{conn_id}")
 def settings_delete_connection(
@@ -1381,12 +1549,15 @@ class AdminUpdateUserRequest(BaseModel):
 def admin_list_users(user: dict = Depends(current_user)) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    from db import ensure_branding_and_avatar_schema
     ensure_phase2_columns()
+    ensure_branding_and_avatar_schema()
     ext = get_extended_settings()
     with db() as c:
         rows = c.execute(
             "SELECT id, username, COALESCE(first_name, '') AS first_name, "
-            "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, is_admin, "
+            "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, "
+            "COALESCE(avatar_url, '') AS avatar_url, is_admin, "
             "COALESCE(is_approved, 1) AS is_approved, COALESCE(approval_token, '') AS approval_token, "
             "COALESCE(last_active, created_at) AS last_active, created_at "
             "FROM users ORDER BY is_approved ASC, id ASC"
@@ -1403,6 +1574,7 @@ def admin_list_users(user: dict = Depends(current_user)) -> dict:
                 "last_name": r["last_name"],
                 "full_name": _format_full_name(r["first_name"], r["last_name"]),
                 "email": r["email"],
+                "avatar_url": r["avatar_url"],
                 "is_admin": bool(r["is_admin"]),
                 "is_approved": bool(r["is_approved"]),
                 "approval_token": r["approval_token"],
@@ -1412,7 +1584,6 @@ def admin_list_users(user: dict = Depends(current_user)) -> dict:
             for r in rows
         ],
     }
-
 
 @router.post("/users")
 def admin_create_user(body: AdminCreateUserRequest, request: Request, user: dict = Depends(current_user)) -> dict:
@@ -1582,3 +1753,166 @@ def admin_delete_user(target_id: int, user: dict = Depends(current_user)) -> dic
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers=PAGE_HEADERS)
 
+# ---------- API คำอธิบายความหมายคอลัมน์ตาราง (Data Dictionary) ----------
+class TableColumnDescRequest(BaseModel):
+    descriptions: dict[str, str] = {}
+
+
+@router.get("/settings/table-descriptions")
+def settings_get_table_descriptions(user: dict = Depends(current_user)):
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    from db import get_table_column_descriptions
+    return get_table_column_descriptions()
+
+
+@router.put("/settings/tables/{table_name}/descriptions")
+def settings_save_table_descriptions(
+    table_name: str,
+    body: TableColumnDescRequest,
+    user: dict = Depends(current_user),
+):
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    from db import get_table_column_descriptions, set_table_column_descriptions
+    set_table_column_descriptions(table_name, body.descriptions or {})
+    return {"ok": True, "descriptions": get_table_column_descriptions(table_name)}
+
+# ---------- API ตั้งค่าชื่อระบบ/โลโก้ (Admin) และรูปโปรไฟล์ผู้ใช้ (บันทึกเป็นไฟล์จริงผ่าน CSP 100%) ----------
+AVATAR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "avatars")
+os.makedirs(AVATAR_DIR, exist_ok=True)
+
+
+class BrandingUpdateRequest(BaseModel):
+    app_name: str = "AI Agent"
+    app_icon: str = "✦"
+
+
+class MyProfileUpdateRequest(BaseModel):
+    avatar_url: str | None = None
+    current_password: str | None = None
+    new_password: str | None = None
+
+
+@router.get("/avatars/{filename}")
+def serve_avatar_file(filename: str):
+    from fastapi.responses import FileResponse
+    safe_name = os.path.basename(filename)
+    full_path = os.path.join(AVATAR_DIR, safe_name)
+    if not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="ไม่พบรูปภาพ")
+    return FileResponse(full_path, headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/upload-avatar")
+async def upload_avatar_image(
+    kind: str = "user",
+    file: UploadFile = File(...),
+    user: dict = Depends(current_user),
+):
+    if kind == "brand" and not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    raw = await file.read()
+    if not raw or len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=422, detail="ไฟล์รูปภาพต้องมีขนาดไม่เกิน 10 MB")
+    try:
+        import io
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(raw)) as img:
+            img = ImageOps.exif_transpose(img).convert("RGBA")
+            w, h = img.size
+            side = min(w, h)
+            left = (w - side) // 2
+            top = (h - side) // 2
+            img = img.crop((left, top, left + side, top + side)).resize((160, 160), Image.LANCZOS)
+            fname = f"brand_{ int(time.time()) }.png" if kind == "brand" else f"user_{user['id']}_{ int(time.time()) }.png"
+            out_path = os.path.join(AVATAR_DIR, fname)
+            img.save(out_path, format="PNG", optimize=True)
+        return {"url": f"/web/avatars/{fname}"}
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"ไฟล์รูปภาพไม่ถูกต้องหรือเปิดอ่านไม่ได้ ({e})")
+
+
+@router.get("/branding")
+def get_public_branding():
+    from db import ensure_branding_and_avatar_schema, get_branding_config
+    ensure_branding_and_avatar_schema()
+    return get_branding_config()
+
+
+@router.put("/settings/branding")
+def update_system_branding(body: BrandingUpdateRequest, user: dict = Depends(current_user)):
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    from db import save_branding_config
+    try:
+        return save_branding_config(body.app_name, body.app_icon)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/me/profile")
+def get_my_profile(user: dict = Depends(current_user)):
+    from db import ensure_branding_and_avatar_schema
+    ensure_branding_and_avatar_schema()
+    with db() as c:
+        row = c.execute(
+            "SELECT id, username, COALESCE(first_name, '') AS first_name, "
+            "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, "
+            "COALESCE(avatar_url, '') AS avatar_url, is_admin FROM users WHERE id = ?",
+            (user["id"],),
+        ).fetchone()
+    return dict(row) if row else {}
+
+
+def _check_old_pw(plain_pw: str, stored_hash: str) -> bool:
+    for fn_name in ("_verify_password", "verify_password", "_check_password"):
+        fn = globals().get(fn_name)
+        if callable(fn):
+            try:
+                return bool(fn(plain_pw, stored_hash))
+            except Exception:
+                pass
+    try:
+        import bcrypt
+        return bcrypt.checkpw(plain_pw.encode("utf-8"), stored_hash.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def _make_new_pw_hash(plain_pw: str) -> str:
+    for fn_name in ("_hash_password", "hash_password"):
+        fn = globals().get(fn_name)
+        if callable(fn):
+            return str(fn(plain_pw))
+    import bcrypt
+    return bcrypt.hashpw(plain_pw.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+@router.patch("/me/profile")
+def update_my_profile(body: MyProfileUpdateRequest, user: dict = Depends(current_user)):
+    from db import ensure_branding_and_avatar_schema
+    ensure_branding_and_avatar_schema()
+    updates = {}
+
+    if body.avatar_url is not None:
+        updates["avatar_url"] = body.avatar_url.strip()[:500]
+
+    if body.new_password and body.new_password.strip():
+        new_pw = body.new_password.strip()
+        cur_pw = (body.current_password or "").strip()
+        if not cur_pw:
+            raise HTTPException(status_code=422, detail="กรุณากรอกรหัสผ่านปัจจุบันเพื่อยืนยันตัวตนก่อนเปลี่ยนรหัสผ่านใหม่")
+        if len(new_pw) < 6:
+            raise HTTPException(status_code=422, detail="รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร")
+        with db() as c:
+            u_row = c.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not u_row or not _check_old_pw(cur_pw, u_row["password_hash"]):
+            raise HTTPException(status_code=403, detail="รหัสผ่านปัจจุบันไม่ถูกต้อง")
+        updates["password_hash"] = _make_new_pw_hash(new_pw)
+
+    if updates:
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        with db() as c:
+            c.execute(f"UPDATE users SET {cols} WHERE id = ?", (*updates.values(), user["id"]))
+    return get_my_profile(user)

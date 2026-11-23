@@ -6,6 +6,7 @@ import os
 import re
 import smtplib
 import sqlite3
+import time
 from contextlib import contextmanager
 from email.message import EmailMessage
 from typing import Any
@@ -50,8 +51,10 @@ CREATE TABLE IF NOT EXISTS messages (
     tools      TEXT,
     ask_web    INTEGER NOT NULL DEFAULT 0,
     sources    TEXT DEFAULT '[]',
-    stopped    INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL
+    stopped       INTEGER NOT NULL DEFAULT 0,
+    rating        INTEGER NOT NULL DEFAULT 0,
+    feedback_note TEXT DEFAULT '',
+    created_at    REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id);
 CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT);
@@ -68,6 +71,10 @@ CREATE TABLE IF NOT EXISTS documents (
     error           TEXT,
     note            TEXT,
     embedding_model TEXT,
+    ocr_model       TEXT,
+    ocr_ms          INTEGER NOT NULL DEFAULT 0,
+    embed_ms        INTEGER NOT NULL DEFAULT 0,
+    total_ms        INTEGER NOT NULL DEFAULT 0,
     chunks          INTEGER NOT NULL DEFAULT 0,
     pages           INTEGER NOT NULL DEFAULT 0,
     ocr_pages       INTEGER NOT NULL DEFAULT 0,
@@ -167,6 +174,10 @@ def _ensure_migrations(c: sqlite3.Connection) -> None:
             c.execute("ALTER TABLE messages ADD COLUMN sources TEXT DEFAULT '[]'")
         if "stopped" not in msg_cols:
             c.execute("ALTER TABLE messages ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0")
+        if "rating" not in msg_cols:
+            c.execute("ALTER TABLE messages ADD COLUMN rating INTEGER NOT NULL DEFAULT 0")
+        if "feedback_note" not in msg_cols:
+            c.execute("ALTER TABLE messages ADD COLUMN feedback_note TEXT DEFAULT ''")
 
     doc_cols = {r[1] for r in c.execute("PRAGMA table_info(documents)")}
     if doc_cols:
@@ -174,6 +185,14 @@ def _ensure_migrations(c: sqlite3.Connection) -> None:
             c.execute("ALTER TABLE documents ADD COLUMN note TEXT")
         if "embedding_model" not in doc_cols:
             c.execute("ALTER TABLE documents ADD COLUMN embedding_model TEXT")
+        if "ocr_model" not in doc_cols:
+            c.execute("ALTER TABLE documents ADD COLUMN ocr_model TEXT")
+        if "ocr_ms" not in doc_cols:
+            c.execute("ALTER TABLE documents ADD COLUMN ocr_ms INTEGER NOT NULL DEFAULT 0")
+        if "embed_ms" not in doc_cols:
+            c.execute("ALTER TABLE documents ADD COLUMN embed_ms INTEGER NOT NULL DEFAULT 0")
+        if "total_ms" not in doc_cols:
+            c.execute("ALTER TABLE documents ADD COLUMN total_ms INTEGER NOT NULL DEFAULT 0")
 
     user_cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
     if user_cols:
@@ -277,7 +296,6 @@ def get_extended_settings(conn: sqlite3.Connection | None = None) -> dict[str, A
 
         env_allow_reg = (get_env("ALLOW_REGISTRATION", "true") or "true").strip().lower() == "true"
         env_kb_admin = (get_env("KB_UPLOAD_ADMIN_ONLY", "false") or "false").strip().lower() == "true"
-        env_req_approval = (get_env("REQUIRE_ADMIN_APPROVAL", "true") or "true").strip().lower() == "true"
 
         allow_reg = stored.get("allow_registration")
         if allow_reg is None:
@@ -287,10 +305,10 @@ def get_extended_settings(conn: sqlite3.Connection | None = None) -> dict[str, A
         if kb_admin is None:
             kb_admin = env_kb_admin
 
+        env_req_approval = (get_env("REQUIRE_ADMIN_APPROVAL", "true") or "true").strip().lower() == "true"
         req_approval = stored.get("require_admin_approval")
         if req_approval is None:
             req_approval = env_req_approval
-
 
         smtp_pass_val = str(stored.get("smtp_pass") or get_env("SMTP_PASS", "") or "")
 
@@ -474,27 +492,130 @@ def delete_doc_from_fts(doc_id: str, conn: sqlite3.Connection | None = None) -> 
             _run(c)
 
 
+
+_BROKEN_AM_REPLACEMENTS = (
+    ("ส่วนขำย", "ส่วนขาย"),
+    ("งานขำย", "งานขาย"),
+    ("งำนขำย", "งานขาย"),
+    ("พนักงานขำย", "พนักงานขาย"),
+    ("พนักงำน", "พนักงาน"),
+    ("บริกำร", "บริการ"),
+    ("ลูกค้ำ", "ลูกค้า"),
+    ("สุรำษฎร์", "สุราษฎร์"),
+    ("ธำนี", "ธานี"),
+    ("สำนักงำน", "สำนักงาน"),
+    ("ฝ่ำย", "ฝ่าย"),
+    ("ภำค", "ภาค"),
+    ("รำยละเอียด", "รายละเอียด"),
+    ("รำยชื่อ", "รายชื่อ"),
+    ("รำยกำร", "รายการ"),
+    ("รำยงำน", "รายงาน"),
+    ("แนบท้ำย", "แนบท้าย"),
+    ("โทรคมนำคม", "โทรคมนาคม"),
+    ("แห่งชำติ", "แห่งชาติ"),
+    ("โครงกำร", "โครงการ"),
+    ("ร่วมใจจำก", "ร่วมใจจาก"),
+    ("จำกองค์กร", "จากองค์กร"),
+    ("ปฏิบัติกำร", "ปฏิบัติการ"),
+    ("บริหำร", "บริหาร"),
+    ("ชำงเทคนิค", "ช่างเทคนิค"),
+    ("ช่ำงเทคนิค", "ช่างเทคนิค"),
+    ("นำยช่ำง", "นายช่าง"),
+    ("นำยชำง", "นายช่าง"),
+    ("นำงสำว", "นางสาว"),
+    ("เจ้ำหน้ำที่", "เจ้าหน้าที่"),
+    ("หัวหน้ำ", "หัวหน้า"),
+    ("ผู้อำนวยกำร", "ผู้อำนวยการ"),
+    ("ผู้จัดกำร", "ผู้จัดการ"),
+    ("มหำสำรคำม", "มหาสารคาม"),
+    ("นครรำชสีมำ", "นครราชสีมา"),
+    ("นครศรีธรรมรำช", "นครศรีธรรมราช"),
+    ("อุบลรำชธำนี", "อุบลราชธานี"),
+    ("อุดรธำนี", "อุดรธานี"),
+    ("ปทุมธำนี", "ปทุมธานี"),
+    ("อุทัยธำนี", "อุทัยธานี"),
+    ("เชียงรำย", "เชียงราย"),
+    ("ลำปำง", "ลำปาง"),
+    ("กำญจนบุรี", "กาญจนบุรี"),
+    ("รำชบุรี", "ราชบุรี"),
+    ("สมุทรปรำกำร", "สมุทรปราการ"),
+    ("สมุทรสำคร", "สมุทรสาคร"),
+    ("สมุทรสงครำม", "สมุทรสงคราม"),
+    ("นรำธิวำส", "นราธิวาส"),
+    ("ปัตตำนี", "ปัตตานี"),
+    ("ปรำจีนบุรี", "ปราจีนบุรี"),
+    ("ฉะเชิงเทรำ", "ฉะเชิงเทรา"),
+    ("ตรำด", "ตราด"),
+    ("นครนำยก", "นครนายก"),
+    ("อยุธยำ", "อยุธยา"),
+    ("อ่ำงทอง", "อ่างทอง"),
+    ("ชัยนำท", "ชัยนาท"),
+    ("หนองคำย", "หนองคาย"),
+    ("บึงกำฬ", "บึงกาฬ"),
+    ("มุกดำหำร", "มุกดาหาร"),
+    ("กำฬสินธุ์", "กาฬสินธุ์"),
+    ("อำนำจเจริญ", "อำนาจเจริญ"),
+    ("สงขลำ", "สงขลา"),
+    ("พังงำ", "พังงา"),
+    ("ยะลำ", "ยะลา"),
+)
+
+
+def normalize_broken_thai_pdf_text(text: str) -> str:
+    """แก้ปัญหาฟอนต์ PDF ภาษาไทยรุ่นเก่า (เช่น TH Sarabun Bold CMap เพี้ยน) ที่แปลงสระ 'า' เป็น 'ำ'"""
+    if not text or "\u0E33" not in text:
+        return text
+    out = text
+    for bad, good in _BROKEN_AM_REPLACEMENTS:
+        if bad in out:
+            out = out.replace(bad, good)
+    # แก้กรณี วรรณยุกต์ + ำ + ตัวสะกด (เช่น ฝ่ำย -> ฝ่าย, ช่ำง -> ช่าง, ท้ำย -> ท้าย, บ้ำน -> บ้าน)
+    out = re.sub(r"([\u0E48-\u0E4B])\u0E33(?=[ยรลนงกดบว])", r"\1า", out)
+    return out
+
+
+_THAI_STOP_WORDS = {
+    "มี", "กี่", "คน", "ราย", "อะไร", "บ้าง", "ใคร", "ไหน", "ที่ไหน", "เท่าไหร่", "เท่าใด",
+    "อย่างไร", "ยังไง", "ไหม", "ไม๊", "มัย", "หรือ", "ครับ", "ค่ะ", "คะ", "ของ", "ใน", "และ",
+    "จาก", "ทั้งหมด", "สรุป", "แสดง", "ขอ", "ช่วย", "เข้าร่วม", "โครงการ", "ผู้เข้าร่วม",
+}
+
+
 def keyword_search_fts(
     query: str,
     top_k: int = 8,
     conn: sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
-    """ค้นหาคำสำคัญหรือรหัสเอกสารราชการ (เช่น ภก.2.1/2569) จาก SQLite FTS5"""
-    clean_q = query.replace('"', " ").strip()
+    """ค้นหาคำสำคัญ ชื่อคน จังหวัด (รวมคำย่อมี ฯ เช่น สุราษฯ) และรหัสเอกสารราชการจาก SQLite FTS5
+    พร้อมรองรับฟอนต์ PDF ที่สระ 'า' เพี้ยนเป็น 'ำ' และดึง Chunk ต่อเนื่องถัดไปให้อัตโนมัติ"""
+    clean_q = normalize_broken_thai_pdf_text(query.replace('"', " ").strip())
     if not clean_q:
         return []
 
     codes = re.findall(r"[A-Za-zก-๙]{1,6}[.\-/]\d+(?:[.\-/]\d+)*|\d+[./\-]\d+", clean_q)
     raw_parts = [p.strip() for p in re.split(r"\s+", clean_q) if p.strip()]
     terms: list[str] = []
-    strip_chars = ".,;()[]'\""
+    strip_chars = ".,;()[]'\"ฯ?!/\\"
     for t in codes + raw_parts:
         tc = t.strip(strip_chars)
-        if tc and tc not in terms:
-            terms.append(tc)
+        # หากผู้ใช้พิมพ์ติดกัน เช่น "สุราษฯมีผู้เข้าร่วม" ให้แยกตรงเครื่องหมาย ฯ ด้วย
+        sub_parts = [sp.strip(strip_chars) for sp in tc.split("ฯ") if sp.strip(strip_chars)] if "ฯ" in tc else [tc]
+        for sp in sub_parts:
+            if sp and sp not in _THAI_STOP_WORDS and sp not in terms:
+                terms.append(sp)
 
     long_terms = [t for t in terms if len(t) >= 3][:10]
     short_terms = [t for t in terms if 1 <= len(t) < 3][:4]
+
+    # สร้างคำค้นเผื่อกรณีเอกสารเก่าใน DB มีฟอนต์ PDF สระ 'า' เพี้ยนเป็น 'ำ' (เช่น สุราษ -> สุรำษ)
+    fts_variants: list[str] = []
+    for t in long_terms:
+        if t not in fts_variants:
+            fts_variants.append(t)
+        if "า" in t:
+            am_var = t.replace("า", "\u0e33")
+            if am_var not in fts_variants:
+                fts_variants.append(am_var)
 
     def _query(c: sqlite3.Connection) -> list[dict[str, Any]]:
         try:
@@ -502,8 +623,31 @@ def keyword_search_fts(
             found: list[dict[str, Any]] = []
             seen: set[str] = set()
 
-            if long_terms:
-                fts_expr = " OR ".join(f'"{t}"' for t in long_terms)
+            def _append_row(r, is_continuation: bool = False):
+                cid = r["chunk_id"] if isinstance(r, sqlite3.Row) else r[0]
+                if cid in seen:
+                    return
+                seen.add(cid)
+                doc_id_val = r["doc_id"] if isinstance(r, sqlite3.Row) else r[1]
+                fname_val = r["filename"] if isinstance(r, sqlite3.Row) else r[2]
+                page_raw = r["page"] if isinstance(r, sqlite3.Row) else r[3]
+                surl_val = (r["source_url"] if isinstance(r, sqlite3.Row) else r[4]) or None
+                raw_txt = r["content"] if isinstance(r, sqlite3.Row) else r[5]
+                norm_txt = normalize_broken_thai_pdf_text(raw_txt or "")
+                found.append(
+                    {
+                        "chunk_id": cid,
+                        "doc_id": doc_id_val,
+                        "filename": fname_val,
+                        "page": int(page_raw) if str(page_raw).isdigit() else (page_raw or None),
+                        "url": surl_val,
+                        "text": norm_txt,
+                        "kw_rank": len(found) + 1 + (2 if is_continuation else 0),
+                    }
+                )
+
+            if fts_variants:
+                fts_expr = " OR ".join(f'"{t}"' for t in fts_variants)
                 cur = c.execute(
                     "SELECT chunk_id, doc_id, filename, page, source_url, content, "
                     "bm25(kb_chunks_fts) AS score "
@@ -511,21 +655,23 @@ def keyword_search_fts(
                     "ORDER BY score ASC LIMIT ?",
                     (fts_expr, top_k),
                 )
-                for r in cur.fetchall():
+                primary_rows = cur.fetchall()
+                for r in primary_rows:
+                    _append_row(r, is_continuation=False)
+                    # ดึง Chunk ถัดไปติดกันมาด้วย 1 ชิ้น เผื่อตารางรายชื่อ/หัวข้อสังกัดข้ามหน้ากระดาษ (เช่น หน้า 22 ต่อหน้า 23)
                     cid = r["chunk_id"] if isinstance(r, sqlite3.Row) else r[0]
-                    seen.add(cid)
-                    page_raw = r["page"] if isinstance(r, sqlite3.Row) else r[3]
-                    found.append(
-                        {
-                            "chunk_id": cid,
-                            "doc_id": r["doc_id"] if isinstance(r, sqlite3.Row) else r[1],
-                            "filename": r["filename"] if isinstance(r, sqlite3.Row) else r[2],
-                            "page": int(page_raw) if str(page_raw).isdigit() else (page_raw or None),
-                            "url": (r["source_url"] if isinstance(r, sqlite3.Row) else r[4]) or None,
-                            "text": r["content"] if isinstance(r, sqlite3.Row) else r[5],
-                            "kw_rank": len(found) + 1,
-                        }
-                    )
+                    if ":" in str(cid) and len(found) < top_k + 2:
+                        d_prefix, idx_str = str(cid).rsplit(":", 1)
+                        if idx_str.isdigit():
+                            next_cid = f"{d_prefix}:{int(idx_str) + 1}"
+                            if next_cid not in seen:
+                                next_row = c.execute(
+                                    "SELECT chunk_id, doc_id, filename, page, source_url, content "
+                                    "FROM kb_chunks_fts WHERE chunk_id = ? LIMIT 1",
+                                    (next_cid,),
+                                ).fetchone()
+                                if next_row:
+                                    _append_row(next_row, is_continuation=True)
 
             if len(found) < top_k and short_terms:
                 for st in short_terms:
@@ -535,23 +681,8 @@ def keyword_search_fts(
                         (f"%{st}%", f"%{st}%", top_k - len(found)),
                     )
                     for r in cur.fetchall():
-                        cid = r["chunk_id"] if isinstance(r, sqlite3.Row) else r[0]
-                        if cid in seen:
-                            continue
-                        seen.add(cid)
-                        page_raw = r["page"] if isinstance(r, sqlite3.Row) else r[3]
-                        found.append(
-                            {
-                                "chunk_id": cid,
-                                "doc_id": r["doc_id"] if isinstance(r, sqlite3.Row) else r[1],
-                                "filename": r["filename"] if isinstance(r, sqlite3.Row) else r[2],
-                                "page": int(page_raw) if str(page_raw).isdigit() else (page_raw or None),
-                                "url": (r["source_url"] if isinstance(r, sqlite3.Row) else r[4]) or None,
-                                "text": r["content"] if isinstance(r, sqlite3.Row) else r[5],
-                                "kw_rank": len(found) + 1,
-                            }
-                        )
-            return found
+                        _append_row(r, is_continuation=False)
+            return found[: max(top_k, 8)]
         except sqlite3.OperationalError:
             return []
 
@@ -623,4 +754,120 @@ def hybrid_merge_results(
     scored.sort(key=lambda x: x["final_score"], reverse=True)
     return scored[:top_k]
 
+# ---------- Column Semantic Descriptions (Data Dictionary) ----------
+def _ensure_col_desc_tables(c) -> None:
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS table_column_descriptions (
+            table_name TEXT NOT NULL,
+            col_name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (table_name, col_name)
+        )"""
+    )
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS pending_excel_dicts (
+            stored_path TEXT NOT NULL,
+            col_name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            PRIMARY KEY (stored_path, col_name)
+        )"""
+    )
 
+
+def get_table_column_descriptions(table_name: str | None = None) -> dict:
+    with db() as c:
+        _ensure_col_desc_tables(c)
+        if table_name:
+            rows = c.execute(
+                "SELECT col_name, description FROM table_column_descriptions WHERE table_name = ?",
+                (table_name,),
+            ).fetchall()
+            return {r["col_name"]: r["description"] for r in rows if r["description"].strip()}
+        rows = c.execute(
+            "SELECT table_name, col_name, description FROM table_column_descriptions"
+        ).fetchall()
+        out: dict[str, dict[str, str]] = {}
+        for r in rows:
+            if r["description"].strip():
+                out.setdefault(r["table_name"], {})[r["col_name"]] = r["description"]
+        return out
+
+
+def set_table_column_descriptions(table_name: str, descriptions: dict[str, str]) -> None:
+    now = time.time()
+    with db() as c:
+        _ensure_col_desc_tables(c)
+        c.execute("DELETE FROM table_column_descriptions WHERE table_name = ?", (table_name,))
+        for col_name, desc in (descriptions or {}).items():
+            clean_col = str(col_name or "").strip()
+            clean_desc = str(desc or "").strip()
+            if clean_col and clean_desc:
+                c.execute(
+                    "INSERT INTO table_column_descriptions (table_name, col_name, description, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (table_name, clean_col, clean_desc, now),
+                )
+
+
+def save_pending_excel_dict(stored_path: str, mapping: dict[str, str]) -> None:
+    if not stored_path or not mapping:
+        return
+    with db() as c:
+        _ensure_col_desc_tables(c)
+        c.execute("DELETE FROM pending_excel_dicts WHERE stored_path = ?", (stored_path,))
+        for k, v in mapping.items():
+            if str(k).strip() and str(v).strip():
+                c.execute(
+                    "INSERT INTO pending_excel_dicts (stored_path, col_name, description) VALUES (?, ?, ?)",
+                    (stored_path, str(k).strip(), str(v).strip()),
+                )
+
+
+def pop_pending_excel_dict(stored_path: str) -> dict[str, str]:
+    if not stored_path:
+        return {}
+    with db() as c:
+        _ensure_col_desc_tables(c)
+        rows = c.execute(
+            "SELECT col_name, description FROM pending_excel_dicts WHERE stored_path = ?",
+            (stored_path,),
+        ).fetchall()
+        c.execute("DELETE FROM pending_excel_dicts WHERE stored_path = ?", (stored_path,))
+        return {r["col_name"]: r["description"] for r in rows}
+
+# ---------- Branding (ชื่อระบบ/โลโก้) & User Avatar ----------
+def ensure_branding_and_avatar_schema() -> None:
+    with db() as c:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "avatar_url" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''")
+
+
+def get_branding_config() -> dict:
+    with db() as c:
+        row = c.execute("SELECT value FROM app_meta WHERE key = 'branding_config'").fetchone()
+    if row and row["value"]:
+        try:
+            data = json.loads(row["value"])
+            return {
+                "app_name": str(data.get("app_name") or "AI Agent").strip() or "AI Agent",
+                "app_icon": str(data.get("app_icon") or "✦").strip(),
+            }
+        except Exception:
+            pass
+    return {"app_name": "AI Agent", "app_icon": "✦"}
+
+
+def save_branding_config(app_name: str, app_icon: str) -> dict:
+    clean_name = (app_name or "").strip()[:60] or "AI Agent"
+    clean_icon = (app_icon or "").strip()
+    if len(clean_icon) > 150_000:
+        raise ValueError("ไฟล์รูปไอคอนมีขนาดใหญ่เกินกำหนด")
+    payload = {"app_name": clean_name, "app_icon": clean_icon}
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('branding_config', ?)",
+            (json.dumps(payload, ensure_ascii=False),),
+        )
+    return payload

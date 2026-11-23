@@ -47,6 +47,8 @@ function ensureExtraStyles() {
   st.textContent = `
     #app.role-user-view #kb-view .kb-table th.col-chunks,
     #app.role-user-view #kb-view .kb-table td.col-chunks,
+    #app.role-user-view #kb-view .kb-table th.col-models,
+    #app.role-user-view #kb-view .kb-table td.col-models,
     #app.role-user-view #kb-view .kb-table th.col-owner,
     #app.role-user-view #kb-view .kb-table td.col-owner,
     #app.role-user-view #kb-view .kb-table th.col-act,
@@ -56,6 +58,9 @@ function ensureExtraStyles() {
     #app.role-user-view #kb-view .kb-table th.col-name,
     #app.role-user-view #kb-view .kb-table td.col-name {
       width: 65%;
+    }
+    #st-test-llm-btn, #st-test-emb-btn {
+      display: none !important;
     }
     .emb-model-tag {
       display: inline-flex;
@@ -70,6 +75,281 @@ function ensureExtraStyles() {
       color: #1d4ed8;
       border: 1px solid #bfdbfe;
     }
+    .ocr-model-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: #f0fdf4;
+      color: #15803d;
+      border: 1px solid #bbf7d0;
+    }
+    .kb-time-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    .kb-prog-wrap {
+      margin-top: 6px;
+      min-width: 150px;
+    }
+    .kb-prog-bar {
+      width: 100%;
+      height: 7px;
+      background: #e5e7eb;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .kb-prog-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #2563eb, #3b82f6);
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+    .kb-prog-txt {
+      font-size: 11.5px;
+      color: #1d4ed8;
+      font-weight: 600;
+      margin-top: 4px;
+    }
+    .doc-file-link {
+      color: #1d4ed8;
+      text-decoration: none;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .doc-file-link:hover {
+      text-decoration: underline;
+      color: #1e40af;
+    }
+    .live-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+      font-size: 13.5px;
+      font-weight: 500;
+      margin: 2px 0;
+    }
+    .live-spinner {
+      width: 16px;
+      height: 16px;
+      border: 2.5px solid #93c5fd;
+      border-top-color: #2563eb;
+      border-radius: 50%;
+      animation: agentSpin 0.75s linear infinite;
+      flex-shrink: 0;
+    }
+    .live-elapsed {
+      font-size: 12px;
+      font-weight: 600;
+      color: #2563eb;
+      background: #dbeafe;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+    .live-dots::after {
+      content: "";
+      display: inline-block;
+      width: 1.2em;
+      text-align: left;
+      animation: agentDots 1.4s steps(4, end) infinite;
+    }
+    @keyframes agentSpin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes agentDots {
+      0%   { content: ""; }
+      25%  { content: "."; }
+      50%  { content: ".."; }
+      75%  { content: "..."; }
+      100% { content: ""; }
+    }
+    .modal-dialog.xl {
+      max-width: 880px;
+      width: 94vw;
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .inspect-summary-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: #27272a;
+      border: 1px solid #3f3f46;
+      color: #f4f4f5;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .inspect-summary-bar strong {
+      color: #93c5fd;
+    }
+    .inspect-warn-box {
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: #451a03;
+      border: 1px solid #b45309;
+      color: #fde68a;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .inspect-ok-box {
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: #052e16;
+      border: 1px solid #15803d;
+      color: #bbf7d0;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .inspect-chunks-scroll {
+      overflow-y: auto;
+      max-height: 54vh;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-right: 6px;
+    }
+    .inspect-chunk-card {
+      border: 1px solid #3f3f46;
+      border-radius: 8px;
+      padding: 12px 14px;
+      background: #1f1f23;
+      color: #f4f4f5;
+    }
+    .inspect-chunk-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #93c5fd;
+      margin-bottom: 8px;
+      border-bottom: 1px dashed #3f3f46;
+      padding-bottom: 6px;
+    }
+    .inspect-chunk-body {
+      font-size: 14px;
+      line-height: 1.65;
+      color: #f4f4f5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .inspect-hl {
+      background: #facc15;
+      color: #18181b;
+      padding: 0 3px;
+      border-radius: 3px;
+      font-weight: 700;
+    }
+    .qa-tools-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .btn-rate {
+      padding: 3px 8px;
+      font-size: 12.5px;
+      border-radius: 6px;
+      background: transparent;
+      border: 1px solid var(--line);
+      cursor: pointer;
+      color: var(--muted);
+    }
+    .btn-rate.active-up {
+      background: #dcfce7;
+      border-color: #16a34a;
+      color: #15803d;
+      font-weight: 700;
+    }
+    .btn-rate.active-down {
+      background: #fee2e2;
+      border-color: #dc2626;
+      color: #b91c1c;
+      font-weight: 700;
+    }
+    .btn-evidence {
+      padding: 3px 9px;
+      font-size: 12px;
+      border-radius: 6px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1d4ed8;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-evidence:hover { background: #dbeafe; }
+    .ai-chart-card {
+      margin: 10px 0;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: #ffffff;
+      border: 1px solid #e4e4e7;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+    }
+    .ai-chart-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .ai-chart-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #18181b;
+    }
+    .ai-chart-tabs {
+      display: inline-flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .ai-chart-type-btn {
+      padding: 3px 8px;
+      font-size: 11.5px;
+      border-radius: 6px;
+      border: 1px solid #d4d4d8;
+      background: #f4f4f5;
+      color: #3f3f46;
+      cursor: pointer;
+    }
+    .ai-chart-type-btn.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .tbl-chart-toolbar {
+      display: flex;
+      justify-content: flex-end;
+      margin: 4px 0 6px;
+    }
+    .btn-tbl-chart {
+      padding: 3px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1d4ed8;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-tbl-chart:hover { background: #dbeafe; }
     .status-pending-pill {
       display: inline-block;
       padding: 2px 8px;
@@ -395,6 +675,252 @@ function buildMarkdownTableHtml(headerLine, sepLine, bodyLines) {
   return html;
 }
 
+const CHART_PALETTE = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#0891b2", "#dc2626", "#ca8a04", "#4f46e5", "#0d9488", "#db2777"];
+
+function fmtChartNum(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return String(n ?? "");
+  return num.toLocaleString("en-US", {
+    minimumFractionDigits: Number.isInteger(num) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function fmtAxisNum(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return String(n ?? "");
+  if (Math.abs(num) >= 1_000_000) return (num / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "M";
+  if (Math.abs(num) >= 10_000) return (num / 1_000).toLocaleString("en-US", { maximumFractionDigits: 0 }) + "k";
+  return fmtChartNum(num);
+}
+
+function renderSvgByChartType(type, labels, values, title = "", seriesName = "") {
+  const maxVal = Math.max(...values, 1);
+  const sumVal = values.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+
+  if (type === "pie") {
+    const w = 520, h = 235, cx = 120, cy = 118, r = 86, innerR = 50;
+    let angleStart = -Math.PI / 2;
+    let paths = "";
+    let legend = "";
+    values.forEach((v, idx) => {
+      const val = Math.max(0, v);
+      const sliceAngle = (val / sumVal) * Math.PI * 2;
+      const angleEnd = angleStart + sliceAngle;
+      const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+      const pct = ((val / sumVal) * 100).toFixed(1);
+      const lbl = escapeHtml(labels[idx] || `รายการ ${idx + 1}`);
+      const vFmt = fmtChartNum(v);
+
+      if (sliceAngle >= Math.PI * 1.999) {
+        paths += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${color}"><title>${lbl}: ${vFmt} (${pct}%)</title></circle>`;
+      } else if (sliceAngle > 0.001) {
+        const x1 = cx + r * Math.cos(angleStart);
+        const y1 = cy + r * Math.sin(angleStart);
+        const x2 = cx + r * Math.cos(angleEnd);
+        const y2 = cy + r * Math.sin(angleEnd);
+        const largeArc = sliceAngle > Math.PI ? 1 : 0;
+        paths += `<path d="M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z" fill="${color}" stroke="#ffffff" stroke-width="2"><title>${lbl}: ${vFmt} (${pct}%)</title></path>`;
+      }
+      if (idx < 8) {
+        const ly = 28 + idx * 24;
+        legend += `<rect x="235" y="${ly - 10}" width="12" height="12" rx="3" fill="${color}"/>`;
+        legend += `<text x="254" y="${ly}" font-size="12" fill="#27272a">${lbl.slice(0, 18)} — <tspan font-weight="700">${vFmt}</tspan> (${pct}%)</text>`;
+      }
+      angleStart = angleEnd;
+    });
+    const sumShort = sumVal >= 1_000_000 ? fmtAxisNum(sumVal) : fmtChartNum(sumVal);
+    paths += `<circle cx="${cx}" cy="${cy}" r="${innerR}" fill="#ffffff"><title>รวมทั้งหมด: ${fmtChartNum(sumVal)}</title></circle>`;
+    paths += `<text x="${cx}" y="${cy - 5}" text-anchor="middle" font-size="11" fill="#71717a">รวมทั้งหมด</text>`;
+    paths += `<text x="${cx}" y="${cy + 13}" text-anchor="middle" font-size="12" font-weight="700" fill="#18181b">${sumShort}</text>`;
+    return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;font-family:inherit">${paths}${legend}</svg>`;
+  }
+
+  if (type === "hbar") {
+    const rowH = 32;
+    const maxValChars = Math.max(...values.map((v) => fmtChartNum(v).length), 6);
+    const w = 560;
+    const h = Math.max(140, values.length * rowH + 36);
+    const padL = 135;
+    const padR = Math.max(75, maxValChars * 7.8 + 18);
+    const padT = 14;
+    const plotW = Math.max(120, w - padL - padR);
+    let svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;font-family:inherit">`;
+    values.forEach((v, idx) => {
+      const y = padT + idx * rowH;
+      const bw = Math.max(3, (Math.max(0, v) / maxVal) * plotW);
+      const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+      const lbl = escapeHtml(labels[idx] || "");
+      const vFmt = fmtChartNum(v);
+      svg += `<text x="${padL - 10}" y="${y + 16}" text-anchor="end" font-size="12" fill="#27272a">${lbl.slice(0, 18)}</text>`;
+      svg += `<rect x="${padL}" y="${y + 3}" width="${bw}" height="20" rx="4" fill="${color}"><title>${lbl}: ${vFmt}</title></rect>`;
+      svg += `<text x="${padL + bw + 7}" y="${y + 17}" font-size="12" font-weight="700" fill="#1d4ed8">${vFmt}</text>`;
+    });
+    svg += `</svg>`;
+    return svg;
+  }
+
+  if (type === "line") {
+    const stepSpacing = Math.max(76, Math.max(...values.map((v) => fmtChartNum(v).length), 4) * 7.2);
+    const w = Math.max(480, values.length * stepSpacing + 86);
+    const h = 240;
+    const padL = 58, padR = 34, padT = 28, padB = 46;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const stepX = values.length > 1 ? plotW / (values.length - 1) : plotW;
+
+    let svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;font-family:inherit">`;
+    for (let g = 0; g <= 4; g++) {
+      const gy = padT + plotH - (g / 4) * plotH;
+      const gVal = fmtAxisNum((maxVal * g) / 4);
+      svg += `<line x1="${padL}" y1="${gy}" x2="${w - padR}" y2="${gy}" stroke="#e4e4e7" stroke-dasharray="3,3"/>`;
+      svg += `<text x="${padL - 8}" y="${gy + 4}" text-anchor="end" font-size="11" fill="#71717a">${gVal}</text>`;
+    }
+
+    const pts = values.map((v, idx) => {
+      const px = values.length > 1 ? padL + idx * stepX : padL + plotW / 2;
+      const py = padT + plotH - (Math.max(0, v) / maxVal) * plotH;
+      return { x: px, y: py, v, vFmt: fmtChartNum(v), lbl: escapeHtml(labels[idx] || "") };
+    });
+
+    if (pts.length > 1) {
+      const areaD = `M ${pts[0].x} ${padT + plotH} ` + pts.map((p) => `L ${p.x} ${p.y}`).join(" ") + ` L ${pts[pts.length - 1].x} ${padT + plotH} Z`;
+      const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
+      svg += `<path d="${areaD}" fill="rgba(37, 99, 235, 0.10)"/>`;
+      svg += `<path d="${lineD}" fill="none" stroke="#2563eb" stroke-width="2.5"/>`;
+    }
+    for (const p of pts) {
+      svg += `<circle cx="${p.x}" cy="${p.y}" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"><title>${p.lbl}: ${p.vFmt}</title></circle>`;
+      svg += `<text x="${p.x}" y="${p.y - 9}" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">${p.vFmt}</text>`;
+      svg += `<text x="${p.x}" y="${padT + plotH + 18}" text-anchor="middle" font-size="11.5" fill="#3f3f46">${p.lbl.slice(0, 12)}</text>`;
+    }
+    svg += `</svg>`;
+    return svg;
+  }
+
+  // Default: Vertical Bar Chart ("bar")
+  const stepSpacing = Math.max(74, Math.max(...values.map((v) => fmtChartNum(v).length), 4) * 7.2);
+  const w = Math.max(480, values.length * stepSpacing + 80);
+  const h = 240;
+  const padL = 58, padR = 24, padT = 28, padB = 46;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const stepX = plotW / values.length;
+  const barW = Math.min(44, Math.max(18, stepX * 0.52));
+
+  let svg = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;display:block;font-family:inherit">`;
+  for (let g = 0; g <= 4; g++) {
+    const gy = padT + plotH - (g / 4) * plotH;
+    const gVal = fmtAxisNum((maxVal * g) / 4);
+    svg += `<line x1="${padL}" y1="${gy}" x2="${w - padR}" y2="${gy}" stroke="#e4e4e7" stroke-dasharray="3,3"/>`;
+    svg += `<text x="${padL - 8}" y="${gy + 4}" text-anchor="end" font-size="11" fill="#71717a">${gVal}</text>`;
+  }
+
+  values.forEach((v, idx) => {
+    const bh = Math.max(2, (Math.max(0, v) / maxVal) * plotH);
+    const bx = padL + idx * stepX + (stepX - barW) / 2;
+    const by = padT + plotH - bh;
+    const lbl = escapeHtml(labels[idx] || "");
+    const vFmt = fmtChartNum(v);
+    const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+    svg += `<rect x="${bx}" y="${by}" width="${barW}" height="${bh}" rx="5" fill="${color}"><title>${lbl}: ${vFmt}</title></rect>`;
+    svg += `<text x="${bx + barW / 2}" y="${by - 6}" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">${vFmt}</text>`;
+    svg += `<text x="${bx + barW / 2}" y="${padT + plotH + 18}" text-anchor="middle" font-size="11.5" fill="#3f3f46">${lbl.slice(0, 12)}</text>`;
+  });
+  svg += `</svg>`;
+  return svg;
+}
+
+
+function buildInteractiveChartCardHtml(initType, labels, values, title = "", seriesName = "") {
+  const fullTitle = [title || "กราฟสรุปข้อมูล", seriesName ? `(${seriesName})` : ""].filter(Boolean).join(" ");
+  const payloadAttr = escapeHtml(JSON.stringify({ type: initType, labels, values, title, seriesName }));
+  const svgHtml = renderSvgByChartType(initType, labels, values, title, seriesName);
+  const types = [
+    ["bar", "📊 แท่ง"],
+    ["hbar", "📋 แนวนอน"],
+    ["line", "📈 เส้น"],
+    ["pie", "🍩 วงกลม"],
+  ];
+  const btnsHtml = types
+    .map(
+      ([t, label]) =>
+        `<button type="button" class="ai-chart-type-btn${t === initType ? " active" : ""}" data-chart-type="${t}">${label}</button>`
+    )
+    .join("");
+
+  return (
+    `<div class="ai-chart-card" data-chart-payload="${payloadAttr}">` +
+      `<div class="ai-chart-head">` +
+        `<div class="ai-chart-title">📊 ${escapeHtml(fullTitle)}</div>` +
+        `<div class="ai-chart-tabs">${btnsHtml}</div>` +
+      `</div>` +
+      `<div class="ai-chart-body">${svgHtml}</div>` +
+    `</div>`
+  );
+}
+
+function tryRenderMermaidOrJsonChart(lang, rawCode) {
+  const l = (lang || "").toLowerCase();
+  if (l !== "mermaid" && l !== "chart" && l !== "json-chart") return null;
+  let chartType = "bar";
+  let title = "";
+  let labels = [];
+  let values = [];
+  let seriesName = "";
+
+  if (l === "chart" || l === "json-chart") {
+    try {
+      const obj = JSON.parse(rawCode);
+      chartType = ["bar", "hbar", "line", "pie"].includes(String(obj.type || "").toLowerCase())
+        ? String(obj.type).toLowerCase()
+        : "bar";
+      title = obj.title || "";
+      labels = Array.isArray(obj.labels) ? obj.labels.map(String) : [];
+      values = Array.isArray(obj.values || obj.data) ? (obj.values || obj.data).map(Number) : [];
+      seriesName = obj.series || "";
+    } catch (_) {
+      return null;
+    }
+  } else {
+    if (!/(barChart|xychart|pie|line)/i.test(rawCode)) return null;
+    if (/^\s*pie/im.test(rawCode)) chartType = "pie";
+    else if (/\bline\s*\[/i.test(rawCode) && !/\bbar\s*\[/i.test(rawCode)) chartType = "line";
+
+    const tMatch = rawCode.match(/title\s+([^\n]+)/i);
+    if (tMatch) title = tMatch[1].replace(/^["']|["']$/g, "").trim();
+
+    const xMatch = rawCode.match(/x-?axis\s+(?:\[([^\]]+)\]|([^\n]+))/i);
+    if (xMatch) {
+      const rawX = (xMatch[1] || xMatch[2] || "").trim();
+      labels = rawX.includes(",")
+        ? rawX.split(",").map((s) => s.replace(/^["']|["']$/g, "").trim()).filter(Boolean)
+        : rawX.split(/\s+/).map((s) => s.replace(/^["']|["']$/g, "").trim()).filter(Boolean);
+    }
+
+    const barMatch = rawCode.match(/(?:bar|line)\s*\[([^\]]+)\]/i);
+    const serMatch = rawCode.match(/"([^"]+)"\s*:\s*([0-9.,\s]+)/);
+    if (barMatch) {
+      values = barMatch[1].split(/[\s,]+/).map(Number).filter((n) => !Number.isNaN(n));
+    } else if (serMatch && labels.length > 0) {
+      seriesName = serMatch[1];
+      values = serMatch[2].trim().split(/[\s,]+/).map(Number).filter((n) => !Number.isNaN(n));
+    } else {
+      for (const ln of rawCode.split("\n")) {
+        const pm = ln.match(/^\s*"([^"]+)"\s*:\s*([0-9.]+)/);
+        if (pm) {
+          labels.push(pm[1]);
+          values.push(Number(pm[2]));
+        }
+      }
+    }
+  }
+
+  if (!values.length || values.some((v) => Number.isNaN(v))) return null;
+  while (labels.length < values.length) labels.push(`รายการ ${labels.length + 1}`);
+  return buildInteractiveChartCardHtml(chartType, labels, values, title, seriesName);
+}
+
 function renderSafeMarkdown(markdownText) {
   const src = String(markdownText ?? "").replace(/\r\n/g, "\n");
   const codeBlocks = [];
@@ -403,6 +929,11 @@ function renderSafeMarkdown(markdownText) {
     const idx = codeBlocks.length;
     const cleanLang = (lang || "code").trim();
     const trimmedCode = code.replace(/\n$/, "");
+    const chartHtml = tryRenderMermaidOrJsonChart(cleanLang, trimmedCode);
+    if (chartHtml) {
+      codeBlocks.push(chartHtml);
+      return `\n\u0000CODEBLOCK_${idx}\u0000\n`;
+    }
     codeBlocks.push(
       `<div class="md-code-block">` +
         `<div class="md-code-head">` +
@@ -660,7 +1191,6 @@ async function verifyRegisterEmailAvailable(emailVal) {
   }
 }
 
-
 function syncSignupVisibility() {
   const regTab = $("#tab-register");
   const closedNote = $("#signup-closed-banner");
@@ -720,7 +1250,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
       if (!first_name || !last_name) {
         throw new Error("กรุณากรอกชื่อและนามสกุลให้ครบถ้วน");
       }
-      if (email) {
+            if (email) {
         if (lastCheckedRegEmail !== email) {
           await verifyRegisterEmailAvailable(email);
         }
@@ -795,6 +1325,98 @@ function applyKbRbacUI() {
   });
 }
 
+function ensureKbSevenColumnsDom() {
+  for (const tbl of $$("#kb-view .kb-table:not(.kb-table-blocked)")) {
+    const tr = tbl.querySelector("thead tr");
+    if (!tr || tr.querySelector("th.col-models")) continue;
+    const chunksTh = tr.querySelector("th.col-chunks");
+    const statusTh = tr.querySelector("th.col-status");
+    if (statusTh) statusTh.textContent = "สถานะ / ความคืบหน้า";
+    if (chunksTh) {
+      const th = document.createElement("th");
+      th.className = "col-models";
+      th.textContent = "โมเดล & เวลาที่ใช้";
+      chunksTh.insertAdjacentElement("afterend", th);
+    }
+  }
+}
+
+function ensureQaSettingsTabDom() {
+  const tabsWrap = $("#settings-view .kb-tabs");
+  if (tabsWrap && !tabsWrap.querySelector('[data-st-tab="qalog"]')) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "kb-tab st-main-tab";
+    btn.dataset.stTab = "qalog";
+    btn.innerHTML = '📊 QA Log (ตรวจคำตอบ) <span id="badge-qalog" class="kb-badge">0</span>';
+    btn.addEventListener("click", () => setSettingsTab("qalog"));
+    tabsWrap.appendChild(btn);
+  }
+  const bodyWrap = $("#settings-view .kb-body");
+  if (bodyWrap && !$("#st-panel-qalog")) {
+    const sec = document.createElement("section");
+    sec.id = "st-panel-qalog";
+    sec.className = "kb-panel";
+    sec.hidden = true;
+    sec.innerHTML = `
+      <div class="kb-card">
+        <div class="st-head-between">
+          <div>
+            <div class="kb-card-title">📊 รายงานตรวจสอบคุณภาพการตอบคำถาม (QA Evaluation Log — เก็บใน app.sqlite ตาราง messages)</div>
+            <div class="meta">รวบรวมทุกคำตอบที่ผู้ใช้หรือผู้ดูแลกด 👍 (ถูกต้อง) หรือ 👎 (ต้องปรับปรุง พร้อมหมายเหตุ) จากหน้าแชท</div>
+          </div>
+          <button type="button" id="btn-refresh-qalog" class="btn-secondary">↻ รีเฟรชข้อมูล</button>
+        </div>
+        <div id="st-qalog-summary" class="inspect-summary-bar" style="margin-top:10px"></div>
+        <div id="st-qalog-list" style="display:flex;flex-direction:column;gap:10px;margin-top:10px"></div>
+      </div>
+    `;
+    bodyWrap.appendChild(sec);
+    $("#btn-refresh-qalog").addEventListener("click", loadSettingsQaLogPanel);
+  }
+}
+
+async function loadSettingsQaLogPanel() {
+  ensureQaSettingsTabDom();
+  const sumEl = $("#st-qalog-summary");
+  const listEl = $("#st-qalog-list");
+  if (!sumEl || !listEl) return;
+  try {
+    const data = await api("GET", "/qa-feedback");
+    const total = (data.good_count || 0) + (data.bad_count || 0);
+    const rate = total > 0 ? Math.round((data.good_count / total) * 100) : 100;
+    if ($("#badge-qalog")) {
+      $("#badge-qalog").textContent = data.bad_count > 0 ? `${total} (👎${data.bad_count})` : String(total);
+    }
+    sumEl.innerHTML = `
+      <span>👍 <strong>ตอบถูกต้อง:</strong> ${data.good_count} ครั้ง</span> ·
+      <span>👎 <strong>ต้องปรับปรุง:</strong> ${data.bad_count} ครั้ง</span> ·
+      <span>🎯 <strong>อัตราความพึงพอใจ:</strong> ${total > 0 ? rate + "%" : "ยังไม่มีการประเมิน"}</span>
+    `;
+    listEl.replaceChildren();
+    if (!data.items || data.items.length === 0) {
+      listEl.innerHTML = '<div class="inspect-ok-box">ยังไม่มีรายการประเมินคำตอบ กดปุ่ม 👍 หรือ 👎 ใต้คำตอบในห้องแชทเพื่อบันทึกผลตรวจสอบได้เลยครับ</div>';
+      return;
+    }
+    for (const it of data.items) {
+      const isBad = it.rating < 0;
+      const card = document.createElement("div");
+      card.className = "inspect-chunk-card";
+      card.style.borderColor = isBad ? "#b91c1c" : "#15803d";
+      card.innerHTML = `
+        <div class="inspect-chunk-head">
+          <span style="color:${isBad ? "#fca5a5" : "#86efac"}">${isBad ? "👎 ต้องปรับปรุง" : "👍 ถูกต้อง"} · โดย ${escapeHtml(it.username)} (${fmtDate(it.created_at)})</span>
+          <span>Agent: ${escapeHtml(it.agent || "-")}</span>
+        </div>
+        <div class="inspect-chunk-body"><strong>คำถาม:</strong> ${escapeHtml(it.question || "-")}\n<strong>คำตอบ:</strong> ${escapeHtml((it.answer || "").slice(0, 450))}${(it.answer || "").length > 450 ? "..." : ""}${it.feedback_note ? `\n\n<span style="color:#fde047">📝 หมายเหตุที่ต้องแก้: ${escapeHtml(it.feedback_note)}</span>` : ""}</div>
+      `;
+      listEl.appendChild(card);
+    }
+  } catch (err) {
+    listEl.innerHTML = `<div class="error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
 async function enterApp(user) {
   currentUser = user;
   if (typeof user.allow_registration === "boolean") allowPublicSignup = user.allow_registration;
@@ -809,8 +1431,39 @@ async function enterApp(user) {
   if ($("#user-avatar")) $("#user-avatar").textContent = (user.username || "U").slice(0, 2).toUpperCase();
   if ($("#open-settings")) $("#open-settings").hidden = !user.is_admin;
   $("#password").value = "";
+
+  ensureKbSevenColumnsDom();
+  ensureQaSettingsTabDom();
   guardSearchInputsAgainstAutofill();
   applyKbRbacUI();
+
+  const topBar = $("#chat-top-bar");
+  if (topBar) {
+    let repBtn = $("#btn-qa-report");
+    if (user.is_admin && !repBtn) {
+      topBar.style.display = "flex";
+      topBar.style.justifyContent = "space-between";
+      topBar.style.alignItems = "center";
+      repBtn = document.createElement("button");
+      repBtn.type = "button";
+      repBtn.id = "btn-qa-report";
+      repBtn.className = "btn-secondary";
+      repBtn.style.fontSize = "12.5px";
+      repBtn.style.padding = "4px 10px";
+      repBtn.textContent = "📊 ประวัติคุณภาพคำตอบ";
+      repBtn.addEventListener("click", openQaFeedbackReportModal);
+      topBar.appendChild(repBtn);
+    } else if (repBtn) {
+      repBtn.hidden = !user.is_admin;
+    }
+  }
+
+  api("GET", "/knowledge")
+    .then((k) => {
+      kbDocsCache = k.documents || [];
+    })
+    .catch(() => {});
+
   await loadChats();
   newChat();
 }
@@ -919,13 +1572,21 @@ function renderMessages(list) {
     heading.className = "empty-title";
     heading.textContent = "พร้อมช่วยค้นหาและวิเคราะห์ข้อมูล";
     const desc = document.createElement("div");
-    desc.textContent = "เริ่มพิมพ์ข้อความด้านล่างเพื่อคุยกับ Agent (รองรับการแสดงผล Markdown, ตารางตัวเลข, โค้ด และปุ่มคัดลอกคำตอบ)";
+    desc.textContent = "เริ่มพิมพ์ข้อความด้านล่างเพื่อคุยกับ Agent (รองรับการแสดงผล Markdown, ตารางตัวเลข, กราฟ, ตรวจหลักฐานอ้างอิง และปุ่มคัดลอกคำตอบ)";
     empty.append(ico, heading, desc);
     box.appendChild(empty);
     return;
   }
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
+    if (
+      i > 0 &&
+      m.role === "assistant" &&
+      list[i - 1].role === "assistant" &&
+      (m.content || "").trim() === (list[i - 1].content || "").trim()
+    ) {
+      continue;
+    }
     let prevUser = null;
     if (m.role === "assistant") {
       for (let j = i - 1; j >= 0; j--) {
@@ -936,7 +1597,11 @@ function renderMessages(list) {
       }
     }
     const sources = m.sources || m.citations || null;
-    appendBubble(m.role, m.content, m.route, Boolean(m.ask_web), prevUser, sources, Boolean(m.stopped));
+    appendBubble(m.role, m.content, m.route, Boolean(m.ask_web), prevUser, sources, Boolean(m.stopped), {
+      messageId: m.id || null,
+      rating: m.rating || 0,
+      feedbackNote: m.feedback_note || "",
+    });
   }
   box.scrollTop = box.scrollHeight;
 }
@@ -946,29 +1611,41 @@ const ROUTE_LABELS = {
   "kb-hybrid": "🔎 คลังความรู้ (Hybrid: Vector + Keyword)",
   sql: "📊 ตารางข้อมูล (SQL)",
   table: "📊 ตารางข้อมูล (SQL)",
+  "data-api": "📊 ข้อมูลจาก Data API",
   web: "🌐 เว็บไซต์",
   direct: "💬 ตอบโดยตรง",
   general: "💬 ตอบโดยตรง",
 };
+
+function resolveOriginalDocHref(filename, page) {
+  // if (!filename) return "";
+  if (!filename || !(currentUser && currentUser.is_admin)) return "";
+  const matchedDoc = kbDocsCache.find((d) => d.filename === filename && d.kind !== "url");
+  if (!matchedDoc) return "";
+  const pageHash = page !== undefined && page !== null && String(page).match(/^\d+$/) ? `#page=${page}` : "";
+  return `/web/knowledge/${matchedDoc.id}/file${pageHash}`;
+}
 
 function buildCitationElement(src) {
   const labelParts = [];
   const name = src.title || src.filename || src.source || "เอกสารอ้างอิง";
   labelParts.push(name);
   if (src.page !== undefined && src.page !== null && src.page !== "") {
-    labelParts.push(`หน้า ${src.page}`);
+    const pStr = String(src.page).trim();
+    labelParts.push(/^(หน้า|แถว|ชีต|ภาพ)/i.test(pStr) ? pStr : `หน้า ${pStr}`);
   }
   const labelText = labelParts.join(" · ");
   const safeUrl = sanitizeHttpUrl(src.url || src.source_url || "");
+  const localFileHref = !safeUrl ? resolveOriginalDocHref(name, src.page) : "";
 
-  if (safeUrl) {
+  if (safeUrl || localFileHref) {
     const a = document.createElement("a");
     a.className = "citation-chip";
-    a.href = safeUrl;
+    a.href = safeUrl || localFileHref;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
-    a.title = safeUrl;
-    a.textContent = `🔗 ${labelText}`;
+    a.title = safeUrl || `คลิกเพื่อเปิดไฟล์ต้นฉบับ (${labelText})`;
+    a.textContent = safeUrl ? `🔗 ${labelText}` : `📄 ${labelText}`;
     return a;
   }
 
@@ -979,7 +1656,7 @@ function buildCitationElement(src) {
   btn.title = "คลิกเพื่อดูรายละเอียดแหล่งอ้างอิง";
   btn.addEventListener("click", () => {
     const detailLines = [`แหล่งอ้างอิง: ${name}`];
-    if (src.page) detailLines.push(`หน้าที่อ้างอิง: ${src.page}`);
+    if (src.page) detailLines.push(`ตำแหน่งที่อ้างอิง: ${src.page}`);
     if (src.snippet || src.text) detailLines.push(`\nเนื้อหาที่ค้นพบ:\n"${src.snippet || src.text}"`);
     uiAlert(detailLines.join("\n"), "รายละเอียดแหล่งอ้างอิง");
   });
@@ -1000,9 +1677,206 @@ function bindCodeCopyButtons(container) {
       }
     });
   });
+
+  // ผูกปุ่มสลับชนิดกราฟสด (แท่ง / แนวนอน / เส้น / วงกลม) บนการ์ดกราฟทุกใบ
+  container.querySelectorAll(".ai-chart-card").forEach((card) => {
+    if (card.dataset.boundChart) return;
+    card.dataset.boundChart = "1";
+    card.querySelectorAll(".ai-chart-type-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextType = btn.dataset.chartType || "bar";
+        try {
+          const payload = JSON.parse(card.dataset.chartPayload || "{}");
+          const bodyEl = card.querySelector(".ai-chart-body");
+          if (bodyEl && payload.values) {
+            bodyEl.innerHTML = renderSvgByChartType(
+              nextType,
+              payload.labels || [],
+              payload.values || [],
+              payload.title || "",
+              payload.seriesName || ""
+            );
+            card.querySelectorAll(".ai-chart-type-btn").forEach((b) =>
+              b.classList.toggle("active", b.dataset.chartType === nextType)
+            );
+          }
+        } catch (_) {}
+      });
+    });
+  });
+
+  // เพิ่มปุ่ม "📊 แปลงตารางนี้เป็นกราฟ" เหนือตาราง Markdown ที่มีคอลัมน์ตัวเลขโดยอัตโนมัติ
+  container.querySelectorAll(".md-table-wrap").forEach((wrap) => {
+    if (wrap.dataset.chartBtnChecked) return;
+    wrap.dataset.chartBtnChecked = "1";
+    const tbl = wrap.querySelector("table.md-table");
+    if (!tbl) return;
+    const ths = Array.from(tbl.querySelectorAll("thead th")).map((th) => th.textContent.trim());
+    const trs = Array.from(tbl.querySelectorAll("tbody tr"));
+    if (ths.length < 2 || trs.length < 2) return;
+
+    let numColIdx = -1;
+    for (let c = 1; c < ths.length; c++) {
+      const nums = trs.map((tr) => {
+        const td = tr.children[c];
+        const raw = td ? td.textContent.replace(/[฿$€%,\s]/g, "").trim() : "";
+        return raw !== "" && !Number.isNaN(Number(raw)) ? Number(raw) : NaN;
+      });
+      if (nums.every((n) => !Number.isNaN(n))) {
+        numColIdx = c;
+        break;
+      }
+    }
+    if (numColIdx === -1) return;
+
+    const bar = document.createElement("div");
+    bar.className = "tbl-chart-toolbar";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-tbl-chart";
+    btn.textContent = "📊 แปลงตารางนี้เป็นกราฟ (แท่ง / เส้น / วงกลม)";
+    let chartBox = null;
+    btn.addEventListener("click", () => {
+      if (chartBox) {
+        chartBox.hidden = !chartBox.hidden;
+        btn.textContent = chartBox.hidden
+          ? "📊 แปลงตารางนี้เป็นกราฟ (แท่ง / เส้น / วงกลม)"
+          : "✕ ซ่อนกราฟของตารางนี้";
+        return;
+      }
+      const labels = trs.map((tr) => (tr.children[0] ? tr.children[0].textContent.trim() : ""));
+      const values = trs.map((tr) => Number(tr.children[numColIdx].textContent.replace(/[฿$€%,\s]/g, "").trim()));
+      chartBox = document.createElement("div");
+      chartBox.innerHTML = buildInteractiveChartCardHtml("bar", labels, values, ths[numColIdx] || "กราฟจากตาราง", ths[0] || "");
+      wrap.insertAdjacentElement("afterend", chartBox);
+      bindCodeCopyButtons(chartBox);
+      btn.textContent = "✕ ซ่อนกราฟของตารางนี้";
+    });
+    bar.appendChild(btn);
+    wrap.insertAdjacentElement("beforebegin", bar);
+  });
 }
 
-function buildAssistantFooter(rawContent, route, sources, stopped = false) {
+function openEvidenceModal(questionText, answerText, sources) {
+  let modal = $("#modal-evidence");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-evidence";
+    modal.className = "modal-backdrop";
+    modal.hidden = true;
+    modal.innerHTML = `
+      <div class="modal-dialog xl">
+        <div class="modal-head">
+          <span>🔎 ตรวจสอบหลักฐานอ้างอิงเทียบกับคำตอบของ AI</span>
+          <button type="button" id="evid-close" class="modal-close">✕</button>
+        </div>
+        <div id="evid-qa-box" class="inspect-summary-bar" style="flex-direction:column;gap:6px"></div>
+        <div id="evid-list" class="inspect-chunks-scroll"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    $("#evid-close").addEventListener("click", () => (modal.hidden = true));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.hidden = true;
+    });
+  }
+
+  $("#evid-qa-box").innerHTML = `
+    <div><strong>คำถาม:</strong> ${escapeHtml(questionText || "-")}</div>
+    <div style="color:#d4d4d8;font-size:12.5px">💡 <em>วิธีตรวจ: เทียบตัวเลข/เนื้อหาในคำตอบกับชิ้นข้อมูลดิบด้านล่าง หากด้านล่างมีข้อมูลถูกแต่ AI สรุปผิด = เป็นที่โมเดลภาษา / หากด้านล่างไม่มีหน้าที่ต้องการ = ปรับคำค้นหรือขนาด Chunk</em></div>
+  `;
+
+  const listEl = $("#evid-list");
+  listEl.replaceChildren();
+  const arr = Array.isArray(sources) ? sources : [];
+  if (arr.length === 0) {
+    listEl.innerHTML = '<div class="inspect-warn-box">คำตอบนี้ไม่ได้อ้างอิงชิ้นข้อมูลจากคลังเอกสาร (อาจตอบจากโหมดสนทนาทั่วไป หรือไม่พบข้อมูลในคลัง)</div>';
+  } else {
+    arr.forEach((s, idx) => {
+      const name = s.title || s.filename || s.source || "แหล่งอ้างอิง";
+      const pageTxt = s.page ? ` · หน้า ${s.page}` : "";
+      const openHref = sanitizeHttpUrl(s.url || s.source_url || "") || resolveOriginalDocHref(name, s.page);
+      const linkHtml = openHref
+        ? `<a href="${escapeHtml(openHref)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline">เปิดไฟล์ต้นฉบับ ↗</a>`
+        : "";
+
+      const card = document.createElement("div");
+      card.className = "inspect-chunk-card";
+      card.innerHTML = `
+        <div class="inspect-chunk-head">
+          <span>หลักฐานชิ้นที่ #${idx + 1}: ${escapeHtml(name + pageTxt)}</span>
+          <span>${linkHtml}</span>
+        </div>
+        <div class="inspect-chunk-body">${escapeHtml(s.snippet || s.text || "(ไม่มีตัวอย่างข้อความแนบมา)")}</div>
+      `;
+      listEl.appendChild(card);
+    });
+  }
+  modal.hidden = false;
+}
+
+async function openQaFeedbackReportModal() {
+  try {
+    const data = await api("GET", "/qa-feedback");
+    let modal = $("#modal-qa-report");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "modal-qa-report";
+      modal.className = "modal-backdrop";
+      modal.hidden = true;
+      modal.innerHTML = `
+        <div class="modal-dialog xl">
+          <div class="modal-head">
+            <span>📊 รายงานตรวจสอบคุณภาพการตอบคำถาม (QA Evaluation Log)</span>
+            <button type="button" id="qa-rep-close" class="modal-close">✕</button>
+          </div>
+          <div id="qa-rep-summary" class="inspect-summary-bar"></div>
+          <div id="qa-rep-list" class="inspect-chunks-scroll"></div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      $("#qa-rep-close").addEventListener("click", () => (modal.hidden = true));
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) modal.hidden = true;
+      });
+    }
+
+    const total = (data.good_count || 0) + (data.bad_count || 0);
+    const rate = total > 0 ? Math.round((data.good_count / total) * 100) : 100;
+    $("#qa-rep-summary").innerHTML = `
+      <span>👍 <strong>ตอบถูกต้อง:</strong> ${data.good_count} ครั้ง</span> ·
+      <span>👎 <strong>ต้องปรับปรุง:</strong> ${data.bad_count} ครั้ง</span> ·
+      <span>🎯 <strong>อัตราความพึงพอใจ:</strong> ${total > 0 ? rate + "%" : "ยังไม่มีการให้คะแนน"}</span>
+    `;
+
+    const listEl = $("#qa-rep-list");
+    listEl.replaceChildren();
+    if (!data.items || data.items.length === 0) {
+      listEl.innerHTML = '<div class="inspect-ok-box">ยังไม่มีรายการประเมินคำตอบ กดปุ่ม 👍 หรือ 👎 ใต้คำตอบในห้องแชทเพื่อเก็บสถิติคุณภาพได้เลยครับ</div>';
+    } else {
+      for (const it of data.items) {
+        const isBad = it.rating < 0;
+        const card = document.createElement("div");
+        card.className = "inspect-chunk-card";
+        card.style.borderColor = isBad ? "#b91c1c" : "#15803d";
+        card.innerHTML = `
+          <div class="inspect-chunk-head">
+            <span style="color:${isBad ? "#fca5a5" : "#86efac"}">${isBad ? "👎 ต้องปรับปรุง" : "👍 ถูกต้อง"} · โดย ${escapeHtml(it.username)} (${fmtDate(it.created_at)})</span>
+            <span>Agent: ${escapeHtml(it.agent || "-")}</span>
+          </div>
+          <div class="inspect-chunk-body"><strong>คำถาม:</strong> ${escapeHtml(it.question || "-")}\n<strong>คำตอบ:</strong> ${escapeHtml((it.answer || "").slice(0, 400))}${(it.answer || "").length > 400 ? "..." : ""}${it.feedback_note ? `\n\n<span style="color:#fde047">📝 หมายเหตุที่ต้องแก้: ${escapeHtml(it.feedback_note)}</span>` : ""}</div>
+        `;
+        listEl.appendChild(card);
+      }
+    }
+    modal.hidden = false;
+  } catch (err) {
+    uiAlert(err.message, "ไม่สามารถดึงรายงานได้");
+  }
+}
+
+function buildAssistantFooter(rawContent, route, sources, stopped = false, meta = {}) {
+  const { messageId = null, rating = 0, feedbackNote = "", prevUserQuestion = "" } = meta;
   const footer = document.createElement("div");
   footer.className = "msg-footer";
 
@@ -1031,6 +1905,79 @@ function buildAssistantFooter(rawContent, route, sources, stopped = false) {
     }
   }
 
+  const rightWrap = document.createElement("div");
+  rightWrap.className = "qa-tools-right";
+
+  if (Array.isArray(sources) && sources.length > 0) {
+    const evBtn = document.createElement("button");
+    evBtn.type = "button";
+    evBtn.className = "btn-evidence";
+    evBtn.textContent = `🔎 ตรวจหลักฐาน (${sources.length})`;
+    evBtn.title = "คลิกเพื่อเทียบข้อความต้นทางที่ดึงมากับคำตอบของ AI";
+    evBtn.addEventListener("click", () => openEvidenceModal(prevUserQuestion, rawContent, sources));
+    rightWrap.appendChild(evBtn);
+  }
+
+  if (messageId) {
+    let curRating = Number(rating || 0);
+    let curNote = feedbackNote || "";
+    const btnUp = document.createElement("button");
+    btnUp.type = "button";
+    btnUp.className = "btn-rate" + (curRating === 1 ? " active-up" : "");
+    btnUp.textContent = "👍";
+    btnUp.title = "คำตอบถูกต้องแม่นยำ";
+
+    const btnDown = document.createElement("button");
+    btnDown.type = "button";
+    btnDown.className = "btn-rate" + (curRating === -1 ? " active-down" : "");
+    btnDown.textContent = "👎";
+    btnDown.title = curNote ? `ต้องปรับปรุง: ${curNote}` : "คำตอบคลาดเคลื่อน / ต้องปรับปรุง";
+
+    const syncRateUi = () => {
+      btnUp.classList.toggle("active-up", curRating === 1);
+      btnDown.classList.toggle("active-down", curRating === -1);
+      btnDown.title = curNote ? `ต้องปรับปรุง: ${curNote}` : "คำตอบคลาดเคลื่อน / ต้องปรับปรุง";
+    };
+
+    btnUp.addEventListener("click", async () => {
+      try {
+        const next = curRating === 1 ? 0 : 1;
+        await api("POST", `/messages/${messageId}/feedback`, { rating: next, note: "" });
+        curRating = next;
+        curNote = "";
+        syncRateUi();
+      } catch (err) {
+        uiAlert(err.message, "บันทึกผลประเมินไม่สำเร็จ");
+      }
+    });
+
+    btnDown.addEventListener("click", async () => {
+      try {
+        if (curRating === -1) {
+          await api("POST", `/messages/${messageId}/feedback`, { rating: 0, note: "" });
+          curRating = 0;
+          curNote = "";
+          syncRateUi();
+          return;
+        }
+        const reason = await uiPrompt(
+          "ระบุจุดที่คำตอบผิดพลาดสั้นๆ (เช่น ดึงผิดหน้า, ตัวเลขคลาดเคลื่อน, ตอบไม่ครบ):",
+          curNote,
+          "👎 บันทึกจุดที่ต้องปรับปรุง"
+        );
+        if (reason === null) return;
+        await api("POST", `/messages/${messageId}/feedback`, { rating: -1, note: reason });
+        curRating = -1;
+        curNote = reason;
+        syncRateUi();
+      } catch (err) {
+        uiAlert(err.message, "บันทึกผลประเมินไม่สำเร็จ");
+      }
+    });
+
+    rightWrap.append(btnUp, btnDown);
+  }
+
   if (rawContent) {
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
@@ -1048,15 +1995,14 @@ function buildAssistantFooter(rawContent, route, sources, stopped = false) {
         }, 1800);
       }
     });
-    footer.append(sourcesWrap, copyBtn);
-  } else {
-    footer.appendChild(sourcesWrap);
+    rightWrap.appendChild(copyBtn);
   }
 
+  footer.append(sourcesWrap, rightWrap);
   return footer;
 }
 
-function appendBubble(role, content, route, askWeb = false, prevUserQuestion = null, sources = null, stopped = false) {
+function appendBubble(role, content, route, askWeb = false, prevUserQuestion = null, sources = null, stopped = false, meta = {}) {
   const box = $("#messages");
   const empty = box.querySelector(".empty");
   if (empty) empty.remove();
@@ -1080,7 +2026,7 @@ function appendBubble(role, content, route, askWeb = false, prevUserQuestion = n
   wrap.appendChild(body);
 
   if (role === "assistant") {
-    wrap.appendChild(buildAssistantFooter(content, route, sources, stopped));
+    wrap.appendChild(buildAssistantFooter(content, route, sources, stopped, { ...meta, prevUserQuestion }));
   }
 
   if (role === "assistant" && askWeb && prevUserQuestion) {
@@ -1104,12 +2050,20 @@ function createStreamingBubble(initialStatus) {
   body.className = "bubble";
 
   const stepBar = document.createElement("div");
-  stepBar.className = "stream-step-bar";
-  const dot = document.createElement("span");
-  dot.className = "thinking-dot";
+  stepBar.className = "live-status-pill";
+
+  const spinner = document.createElement("span");
+  spinner.className = "live-spinner";
+
   const stepText = document.createElement("span");
+  stepText.className = "live-dots";
   stepText.textContent = initialStatus;
-  stepBar.append(dot, stepText);
+
+  const elapsedBadge = document.createElement("span");
+  elapsedBadge.className = "live-elapsed";
+  elapsedBadge.textContent = "0s";
+
+  stepBar.append(spinner, stepText, elapsedBadge);
 
   const mdWrap = document.createElement("div");
   mdWrap.className = "md-content stream-cursor";
@@ -1119,32 +2073,68 @@ function createStreamingBubble(initialStatus) {
   box.appendChild(wrap);
   box.scrollTop = box.scrollHeight;
 
+  let currentLabel = initialStatus.replace(/\.{2,}$/, "");
+  stepText.textContent = currentLabel;
+  const startedMs = Date.now();
+  const timerId = setInterval(() => {
+    const sec = Math.floor((Date.now() - startedMs) / 1000);
+    elapsedBadge.textContent = `${sec}s`;
+    if (sec === 12 && !mdWrap.textContent.trim()) {
+      stepText.textContent = `${currentLabel} (กำลังอ่านและคำนวณข้อมูลเชิงลึก)`;
+    } else if (sec === 25 && !mdWrap.textContent.trim()) {
+      stepText.textContent = `${currentLabel} (ข้อมูลมีขนาดใหญ่ ระบบยังทำงานอยู่ครับ)`;
+    }
+  }, 1000);
+
+  function stopTimer() {
+    clearInterval(timerId);
+  }
+
   return {
     wrap,
     body,
     stepBar,
     mdWrap,
     setStatus(text) {
+      if (!text) return;
+      currentLabel = text.replace(/\.{2,}$/, "");
       stepBar.hidden = false;
-      stepText.textContent = text;
+      stepText.textContent = currentLabel;
     },
     setMarkdown(raw) {
+      if (raw && raw.trim()) {
+        stepBar.hidden = true;
+      }
       mdWrap.innerHTML = renderSafeMarkdown(raw);
       box.scrollTop = box.scrollHeight;
     },
-    finalize({ content, route, askWeb, prevUserQuestion, sources, stopped = false }) {
+    finalize({ content, route, askWeb, prevUserQuestion, sources, stopped = false, messageId = null }) {
+      stopTimer();
       stepBar.remove();
       mdWrap.classList.remove("stream-cursor");
-      const finalContent = content || (stopped ? "*[หยุดการสร้างคำตอบก่อนได้รับข้อความ]*" : "");
+      const trimmed = (content || "").trim();
+      const finalContent =
+        trimmed ||
+        (stopped
+          ? "*[หยุดการสร้างคำตอบตามคำสั่งผู้ใช้]*"
+          : "*[โมเดลไม่สามารถสรุปคำตอบจากข้อมูลส่วนนี้ได้ กรุณาลองถามเจาะจงขึ้นอีกครั้งครับ]*");
       mdWrap.innerHTML = renderSafeMarkdown(finalContent);
       bindCodeCopyButtons(mdWrap);
-      wrap.appendChild(buildAssistantFooter(content, route, sources, stopped));
+      wrap.appendChild(
+        buildAssistantFooter(trimmed, route, sources, stopped, {
+          messageId,
+          rating: 0,
+          feedbackNote: "",
+          prevUserQuestion,
+        })
+      );
       if (askWeb && prevUserQuestion && !stopped) {
         wrap.appendChild(buildWebConfirmBar(prevUserQuestion));
       }
       box.scrollTop = box.scrollHeight;
     },
     fail(errMessage) {
+      stopTimer();
       stepBar.remove();
       mdWrap.remove();
       wrap.classList.add("err");
@@ -1246,6 +2236,7 @@ async function streamFromBackend(text, allowWeb, signal, streamUi) {
       prevUserQuestion: text,
       sources: data.sources || data.citations || null,
       stopped: false,
+      messageId: data.message_id || null,
     });
     return;
   }
@@ -1266,6 +2257,7 @@ async function streamFromBackend(text, allowWeb, signal, streamUi) {
       prevUserQuestion: text,
       sources: data.sources || data.citations || null,
       stopped: false,
+      messageId: data.message_id || null,
     });
     return;
   }
@@ -1277,6 +2269,7 @@ async function streamFromBackend(text, allowWeb, signal, streamUi) {
   let finalRoute = null;
   let finalAskWeb = false;
   let finalSources = null;
+  let finalMessageId = null;
 
   try {
     while (true) {
@@ -1313,6 +2306,7 @@ async function streamFromBackend(text, allowWeb, signal, streamUi) {
         if (parsed.route) finalRoute = parsed.route;
         if (typeof parsed.ask_web === "boolean") finalAskWeb = parsed.ask_web;
         if (parsed.sources || parsed.citations) finalSources = parsed.sources || parsed.citations;
+        if (parsed.message_id) finalMessageId = parsed.message_id;
 
         if (evtKind === "error") {
           throw new Error(parsed.detail || parsed.error || parsed.message || "เกิดข้อผิดพลาดระหว่างสร้างคำตอบ");
@@ -1336,6 +2330,7 @@ async function streamFromBackend(text, allowWeb, signal, streamUi) {
       prevUserQuestion: text,
       sources: finalSources,
       stopped: false,
+      messageId: finalMessageId,
     });
   } catch (err) {
     if (err && err.name === "AbortError") {
@@ -1346,6 +2341,7 @@ async function streamFromBackend(text, allowWeb, signal, streamUi) {
         prevUserQuestion: text,
         sources: finalSources,
         stopped: true,
+        messageId: finalMessageId,
       });
       return;
     }
@@ -1590,7 +2586,13 @@ function updateLiveBanner(processingCount) {
     text.textContent = "กำลังดึงหน้าประกาศจากเว็บไซต์ (Crawl) กรุณารอสักครู่...";
   } else if (processingCount > 0) {
     banner.hidden = false;
-    text.textContent = `กำลังสกัดข้อความและสร้างเวกเตอร์ค้นหา (${processingCount} รายการ)...`;
+    const activeDoc = kbDocsCache.find((d) => d.status === "processing" && d.progress);
+    if (activeDoc && activeDoc.progress) {
+      const pct = Number(activeDoc.progress.percent || 5);
+      text.textContent = `กำลังนำเข้า "${activeDoc.filename}": ${activeDoc.progress.label || "กำลังประมวลผล..."} (${pct}%)`;
+    } else {
+      text.textContent = `กำลังสกัดข้อความและสร้างเวกเตอร์ค้นหา (${processingCount} รายการ)...`;
+    }
   } else {
     banner.hidden = true;
   }
@@ -1598,6 +2600,7 @@ function updateLiveBanner(processingCount) {
 
 async function loadKb() {
   stopKbPolling();
+  ensureKbSevenColumnsDom();
   const data = await api("GET", "/knowledge");
   if (typeof data.kb_admin_only === "boolean") {
     kbAdminOnlyUpload = data.kb_admin_only;
@@ -1606,7 +2609,7 @@ async function loadKb() {
 
   const exts = (data.allowed_exts || []).join(" ");
   $("#kb-file").accept = (data.allowed_exts || []).join(",");
-  $("#kb-hint").textContent = `รองรับ ${exts} · ขนาดไม่เกิน ${data.max_mb} MB ต่อไฟล์ (PDF สแกนจะ OCR อัตโนมัติ)`;
+  $("#kb-hint").textContent = `รองรับ ${exts} · ขนาดไม่เกิน ${data.max_mb} MB ต่อไฟล์ (PDF สแกนและรูปภาพจะ OCR อัตโนมัติ)`;
 
   kbDocsCache = data.documents || [];
   const isAdmin = Boolean(currentUser && currentUser.is_admin);
@@ -1644,6 +2647,7 @@ function renderKbPanels() {
     (d.filename || "").toLowerCase().includes(q) ||
     (d.source_url || "").toLowerCase().includes(q) ||
     (d.note || "").toLowerCase().includes(q) ||
+    (d.ocr_model || "").toLowerCase().includes(q) ||
     (d.embedding_model || "").toLowerCase().includes(q);
 
   const filteredFiles = fileDocs.filter(filterFn);
@@ -1691,14 +2695,142 @@ function fmtDate(ts) {
   });
 }
 
+function fmtDurationMs(ms) {
+  const n = Number(ms || 0);
+  if (!n || n <= 0) return "-";
+  if (n < 1000) return `${n} ms`;
+  const sec = n / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const m = Math.floor(sec / 60);
+  const rem = (sec % 60).toFixed(0);
+  return `${m}m ${rem}s`;
+}
+
+async function openInspectDocModal(docId) {
+  let modal = $("#modal-inspect-doc");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-inspect-doc";
+    modal.className = "modal-backdrop";
+    modal.hidden = true;
+    modal.innerHTML = `
+      <div class="modal-dialog xl">
+        <div class="modal-head">
+          <span id="insp-title">🔍 ตรวจสอบคุณภาพข้อความ OCR &amp; Chunks</span>
+          <button type="button" id="insp-close" class="modal-close">✕</button>
+        </div>
+        <div id="insp-summary" class="inspect-summary-bar"></div>
+        <div id="insp-health"></div>
+        <div class="kb-upload" style="margin-bottom:10px">
+          <input id="insp-filter" type="search" placeholder="พิมพ์คำค้นเพื่อกรองดูเฉพาะชิ้นข้อความ หรือเลขหน้า...">
+          <a id="insp-open-orig" href="#" target="_blank" rel="noopener noreferrer" class="btn-secondary" style="text-decoration:none;white-space:nowrap">📄 เปิดไฟล์ต้นฉบับเทียบ</a>
+        </div>
+        <div id="insp-list" class="inspect-chunks-scroll"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    $("#insp-close").addEventListener("click", () => (modal.hidden = true));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.hidden = true;
+    });
+  }
+
+  $("#insp-title").textContent = "กำลังโหลดข้อมูลข้อความที่สกัดได้...";
+  $("#insp-summary").textContent = "";
+  $("#insp-health").innerHTML = "";
+  $("#insp-list").innerHTML = '<div class="meta" style="padding:20px;text-align:center;color:#d4d4d8">กำลังดึงชิ้นข้อความ...</div>';
+  $("#insp-filter").value = "";
+  modal.hidden = false;
+
+  try {
+    const data = await api("GET", `/knowledge/${docId}/inspect`);
+    const doc = data.document;
+    const q = data.quality;
+    const allChunks = data.chunks || [];
+
+    $("#insp-title").textContent = `🔍 ตรวจข้อความ: ${doc.filename}`;
+    const origBtn = $("#insp-open-orig");
+    if (doc.has_file) {
+      origBtn.hidden = false;
+      origBtn.href = `/web/knowledge/${doc.id}/file`;
+    } else if (doc.source_url) {
+      origBtn.hidden = false;
+      origBtn.href = doc.source_url;
+    } else {
+      origBtn.hidden = true;
+    }
+
+    $("#insp-summary").innerHTML = `
+      <span>📄 <strong>จำนวนหน้า:</strong> ${doc.pages || "-"} (OCR ${doc.ocr_pages || 0})</span> ·
+      <span>🧩 <strong>จำนวนชิ้น (Chunks):</strong> ${q.total_chars ? allChunks.length : 0} ชิ้น</span> ·
+      <span>📝 <strong>ตัวอักษรรวม:</strong> ${Number(q.total_chars || 0).toLocaleString()} ตัว (เฉลี่ย ${q.avg_chunk_chars} ตัว/ชิ้น)</span> ·
+      <span>🧪 <strong>สัญลักษณ์แปลกปลอม:</strong> ${q.noise_percent}%</span>
+    `;
+
+    const healthEl = $("#insp-health");
+    if (q.warnings && q.warnings.length > 0) {
+      healthEl.className = "inspect-warn-box";
+      healthEl.innerHTML = `⚠️ <strong>ข้อสังเกตคุณภาพข้อมูล:</strong><br>• ${q.warnings.map(escapeHtml).join("<br>• ")}`;
+    } else {
+      healthEl.className = "inspect-ok-box";
+      healthEl.innerHTML = `✓ <strong>สุขภาพข้อมูลปกติ:</strong> สกัดตัวอักษรได้ชัดเจน ความยาวต่อชิ้นเหมาะสม พร้อมสำหรับการค้นหาแบบ Hybrid RAG`;
+    }
+
+    const renderChunks = () => {
+      const kw = ($("#insp-filter").value || "").trim().toLowerCase();
+      const filtered = kw
+        ? allChunks.filter(
+            (c) =>
+              c.text.toLowerCase().includes(kw) ||
+              String(c.page || "").toLowerCase().includes(kw) ||
+              `หน้า ${c.page}`.toLowerCase().includes(kw)
+          )
+        : allChunks;
+
+      const listEl = $("#insp-list");
+      listEl.replaceChildren();
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<div class="meta" style="padding:20px;text-align:center;color:#d4d4d8">ไม่พบชิ้นข้อความที่ตรงกับคำค้น</div>';
+        return;
+      }
+
+      const escKw = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const hlRegex = kw ? new RegExp(`(${escKw})`, "gi") : null;
+
+      for (const c of filtered) {
+        const card = document.createElement("div");
+        card.className = "inspect-chunk-card";
+        const pageLabel = c.page ? (String(c.page).match(/^\d+$/) ? `หน้า ${c.page}` : c.page) : "เนื้อหา";
+        const safeBody = escapeHtml(c.text);
+        const bodyHtml = hlRegex ? safeBody.replace(hlRegex, '<mark class="inspect-hl">$1</mark>') : safeBody;
+        card.innerHTML = `
+          <div class="inspect-chunk-head">
+            <span>ชิ้นที่ #${c.index} (${escapeHtml(pageLabel)})</span>
+            <span>${c.chars.toLocaleString()} ตัวอักษร</span>
+          </div>
+          <div class="inspect-chunk-body">${bodyHtml}</div>
+        `;
+        listEl.appendChild(card);
+      }
+    };
+
+    $("#insp-filter").oninput = renderChunks;
+    renderChunks();
+  } catch (err) {
+    modal.hidden = true;
+    uiAlert(err.message, "ไม่สามารถเปิดดูข้อมูลได้");
+  }
+}
+
 function renderDocTable(tbody, docs, modeType) {
   tbody.replaceChildren();
+  ensureKbSevenColumnsDom();
   const isAdmin = Boolean(currentUser && currentUser.is_admin);
 
   if (docs.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = isAdmin ? 6 : 3;
+    td.colSpan = isAdmin ? 7 : 3;
     td.className = "meta";
     td.style.textAlign = "center";
     td.style.padding = "28px";
@@ -1712,10 +2844,22 @@ function renderDocTable(tbody, docs, modeType) {
     const tr = document.createElement("tr");
     const nameTd = document.createElement("td");
     nameTd.className = "col-name";
-    const titleDiv = document.createElement("div");
-    titleDiv.className = "doc-title";
-    titleDiv.textContent = modeType === "web" ? String(d.filename || "").replace(/\.txt$/i, "") : d.filename;
-    nameTd.appendChild(titleDiv);
+
+    if (isAdmin && modeType !== "web" && d.id) {
+      const fileLink = document.createElement("a");
+      fileLink.href = `/web/knowledge/${d.id}/file`;
+      fileLink.target = "_blank";
+      fileLink.rel = "noopener noreferrer";
+      fileLink.className = "doc-file-link";
+      fileLink.title = "คลิกเพื่อเปิดดูหรือดาวน์โหลดไฟล์ต้นฉบับ";
+      fileLink.textContent = `📄 ${d.filename}`;
+      nameTd.appendChild(fileLink);
+    } else {
+      const titleDiv = document.createElement("div");
+      titleDiv.className = "doc-title";
+      titleDiv.textContent = modeType === "web" ? String(d.filename || "").replace(/\.txt$/i, "") : d.filename;
+      nameTd.appendChild(titleDiv);
+    }
 
     const safeSourceUrl = sanitizeHttpUrl(d.source_url);
     if (safeSourceUrl) {
@@ -1740,6 +2884,18 @@ function renderDocTable(tbody, docs, modeType) {
     badge.className = `status ${d.status}`;
     badge.textContent = STATUS_LABEL[d.status] || d.status;
     st.appendChild(badge);
+
+    if (d.status === "processing" && d.progress) {
+      const pct = Math.max(2, Math.min(99, Number(d.progress.percent || 5)));
+      const pWrap = document.createElement("div");
+      pWrap.className = "kb-prog-wrap";
+      pWrap.innerHTML = `
+        <div class="kb-prog-bar"><div class="kb-prog-fill" style="width:${pct}%"></div></div>
+        <div class="kb-prog-txt">${escapeHtml(d.progress.label || "กำลังประมวลผล...")} · ${pct}%</div>
+      `;
+      st.appendChild(pWrap);
+    }
+
     if (isAdmin && d.error) {
       const err = document.createElement("div");
       err.className = "error";
@@ -1760,21 +2916,62 @@ function renderDocTable(tbody, docs, modeType) {
     const ch = document.createElement("td");
     ch.className = "col-chunks";
     if (d.status === "ready") {
-      let detail = `${d.chunks} ชิ้น`;
-      if (d.ocr_pages > 0) detail += ` · OCR ${d.ocr_pages} หน้า`;
-      if (d.note) detail += ` · ${d.note}`;
-      const detailDiv = document.createElement("div");
-      detailDiv.textContent = detail;
-      ch.appendChild(detailDiv);
+      const parts = [];
+      if (d.pages > 0) parts.push(`${d.pages} หน้า`);
+      if (d.ocr_pages > 0) parts.push(`OCR ${d.ocr_pages} หน้า`);
+      parts.push(`${d.chunks} ชิ้น`);
+      const mainInfo = document.createElement("div");
+      mainInfo.style.fontWeight = "600";
+      mainInfo.textContent = parts.join(" · ");
+      ch.appendChild(mainInfo);
 
-      if (d.embedding_model) {
-        const embTag = document.createElement("div");
-        embTag.className = "emb-model-tag";
-        embTag.textContent = `🧬 Embedding: ${d.embedding_model}`;
-        ch.appendChild(embTag);
+      const cleanNote = String(d.note || "").replace(/\|?\s*OCR:\s*[^|]+/g, "").trim();
+      if (cleanNote) {
+        const noteSub = document.createElement("div");
+        noteSub.className = "meta";
+        noteSub.textContent = cleanNote;
+        ch.appendChild(noteSub);
       }
+    } else if (d.status === "processing" && d.progress && d.progress.total) {
+      ch.textContent = `${d.progress.current || 0} / ${d.progress.total}`;
     } else {
       ch.textContent = "-";
+    }
+
+    const mdlTd = document.createElement("td");
+    mdlTd.className = "col-models";
+    if (d.status === "ready") {
+      const ocrLabel =
+        d.ocr_pages > 0
+          ? `👁 OCR: ${d.ocr_model || "ocr"}`
+          : d.ocr_model === "sql-table"
+          ? "📊 นำเข้าตาราง SQL"
+          : "📄 ดึงข้อความตรง";
+      const ocrTag = document.createElement("div");
+      ocrTag.className = "ocr-model-tag";
+      ocrTag.textContent = d.ocr_ms > 0 ? `${ocrLabel} (${fmtDurationMs(d.ocr_ms)})` : ocrLabel;
+      mdlTd.appendChild(ocrTag);
+
+      if (d.embedding_model) {
+        const embWrap = document.createElement("div");
+        const embTag = document.createElement("span");
+        embTag.className = "emb-model-tag";
+        embTag.textContent =
+          d.embed_ms > 0
+            ? `🧬 ${d.embedding_model} (${fmtDurationMs(d.embed_ms)})`
+            : `🧬 ${d.embedding_model}`;
+        embWrap.appendChild(embTag);
+        mdlTd.appendChild(embWrap);
+      }
+
+      if (d.total_ms > 0) {
+        const totDiv = document.createElement("div");
+        totDiv.className = "kb-time-sub";
+        totDiv.textContent = `⏱ เวลารวมทั้งหมด: ${fmtDurationMs(d.total_ms)}`;
+        mdlTd.appendChild(totDiv);
+      }
+    } else {
+      mdlTd.textContent = "-";
     }
 
     const who = document.createElement("td");
@@ -1783,6 +2980,19 @@ function renderDocTable(tbody, docs, modeType) {
 
     const act = document.createElement("td");
     act.className = "col-act";
+    act.style.whiteSpace = "nowrap";
+    if (d.status === "ready") {
+      const inspBtn = document.createElement("button");
+      inspBtn.type = "button";
+      inspBtn.className = "btn-secondary";
+      inspBtn.style.padding = "5px 9px";
+      inspBtn.style.fontSize = "12.5px";
+      inspBtn.style.marginRight = "6px";
+      inspBtn.textContent = "🔍 ตรวจ";
+      inspBtn.title = "ตรวจสอบข้อความที่ได้จาก OCR และชิ้นข้อมูล (Chunks)";
+      inspBtn.addEventListener("click", () => openInspectDocModal(d.id));
+      act.appendChild(inspBtn);
+    }
     if (d.can_delete) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1801,7 +3011,7 @@ function renderDocTable(tbody, docs, modeType) {
       act.appendChild(btn);
     }
 
-    tr.append(nameTd, st, ch, who, when, act);
+    tr.append(nameTd, st, ch, mdlTd, who, when, act);
     tbody.appendChild(tr);
   }
 }
@@ -2024,10 +3234,12 @@ const EMBEDDING_PRESETS = {
 };
 
 function setSettingsTab(tab) {
+  ensureQaSettingsTabDom();
   $$(".st-main-tab").forEach((b) => b.classList.toggle("active", b.dataset.stTab === tab));
   if ($("#st-panel-connections")) $("#st-panel-connections").hidden = tab !== "connections";
   if ($("#st-panel-models")) $("#st-panel-models").hidden = tab !== "models";
   if ($("#st-panel-users")) $("#st-panel-users").hidden = tab !== "users";
+  if ($("#st-panel-qalog")) $("#st-panel-qalog").hidden = tab !== "qalog";
   if (tab === "users") {
     ensureUsersExtraControls();
     guardSearchInputsAgainstAutofill();
@@ -2036,6 +3248,8 @@ function setSettingsTab(tab) {
       $("#users-search").readOnly = true;
     }
     loadUsers().catch((e) => ($("#st-msg").textContent = e.message));
+  } else if (tab === "qalog") {
+    loadSettingsQaLogPanel();
   }
 }
 
@@ -2168,6 +3382,13 @@ function populateSettingsForm(s) {
   if (s.auto_crawl_interval_hours) autoCrawlIntervalHours = Number(s.auto_crawl_interval_hours) || 24;
   autoCrawlNextRunTs = s.auto_crawl_next_run || null;
 
+  const ocrSel = $("#st-ocr-provider");
+  if (ocrSel && !ocrSel.querySelector('option[value="openthai"]')) {
+    const opt = document.createElement("option");
+    opt.value = "openthai";
+    opt.textContent = "OpenThai 2.1 OCR Text ในเครื่อง (ONNX 6.6MB — รองรับฟอนต์ไม่มีหัว & 2-3 คอลัมน์)";
+    ocrSel.prepend(opt);
+  }
   $("#st-ocr-provider").value = s.ocr_provider || "tesseract";
   fillSelectWithModels(
     $("#st-ocr-model"),
@@ -2214,6 +3435,7 @@ function populateSettingsForm(s) {
   syncProviderBoxes();
   renderTablesSettings(s.tables || []);
   renderConnectionsList(s);
+  loadSettingsQaLogPanel().catch(() => {});
 }
 
 // ---------- แสดงรายการตาราง Excel / CSV พร้อมคำเตือนตัวหนาสีแดง ----------
@@ -2229,6 +3451,8 @@ function renderTablesSettings(tables) {
     return;
   }
 
+  const descInputsByTable = {};
+
   for (const t of tables) {
     const row = document.createElement("div");
     row.className = "st-table-item";
@@ -2236,20 +3460,10 @@ function renderTablesSettings(tables) {
     const tblName = t.table_name || t.name || t.table || t.id || "";
     const matchedDoc = t.doc_id ? kbDocsCache.find((d) => d.id === t.doc_id) : null;
     const srcName =
-      t.filename ||
-      t.source ||
-      t.file ||
-      t.doc_name ||
-      (matchedDoc ? matchedDoc.filename : "") ||
-      tblName ||
-      "ไฟล์ตาราง";
+      t.filename || t.source || t.file || t.doc_name || (matchedDoc ? matchedDoc.filename : "") || tblName || "ไฟล์ตาราง";
     const sheetName = t.sheet || t.label || t.sheet_name || "";
     const rowCount =
-      t.row_count ??
-      t.rows ??
-      t.count ??
-      t.total_rows ??
-      (Array.isArray(t.data) ? t.data.length : 0);
+      t.row_count ?? t.rows ?? t.count ?? t.total_rows ?? (Array.isArray(t.data) ? t.data.length : 0);
 
     const head = document.createElement("div");
     head.className = "doc-title";
@@ -2268,6 +3482,7 @@ function renderTablesSettings(tables) {
     const rawSelected = t.text_columns || t.narrative || t.narrative_columns || [];
     const selectedSet = new Set(rawSelected.map((x) => String(x)));
     const checks = [];
+    const colMetaList = [];
 
     const colList = t.columns || t.cols || t.schema || [];
     for (let idx = 0; idx < colList.length; idx++) {
@@ -2282,6 +3497,8 @@ function renderTablesSettings(tables) {
         : Array.isArray(t.types) && t.types[idx]
         ? t.types[idx]
         : "TEXT";
+
+      colMetaList.push({ label: colLabel, sql: colSql, type: colType });
 
       const lbl = document.createElement("label");
       lbl.className = "st-col-chk";
@@ -2298,10 +3515,97 @@ function renderTablesSettings(tables) {
       colsWrap.appendChild(lbl);
     }
 
+    // กล่องพับเก็บได้สำหรับกำหนด Data Dictionary (คำอธิบายคอลัมน์ที่กำกวม)
+    const dictDetails = document.createElement("details");
+    dictDetails.style.margin = "8px 0";
+    dictDetails.style.padding = "8px 12px";
+    dictDetails.style.border = "1px solid var(--line)";
+    dictDetails.style.borderRadius = "8px";
+    dictDetails.style.background = "var(--surface)";
+
+    const dictSummary = document.createElement("summary");
+    dictSummary.style.cursor = "pointer";
+    dictSummary.style.fontWeight = "600";
+    dictSummary.style.fontSize = "13px";
+    dictSummary.style.color = "#1d4ed8";
+    dictSummary.textContent = "📖 กำหนดคำอธิบายความหมายคอลัมน์ (Data Dictionary — แก้ปัญหาชื่อคอลัมน์กำกวม)";
+    dictDetails.appendChild(dictSummary);
+
+    const dictHint = document.createElement("div");
+    dictHint.className = "meta";
+    dictHint.style.margin = "6px 0 8px";
+    dictHint.textContent = "พิมพ์คำอธิบายเฉพาะคอลัมน์ที่ชวนสับสน (เช่น Channel = ช่องทางรับแจ้ง 1212, Conversation Channel = ช่องทางโซเชียลที่ใช้แชท) มีผลทันทีโดยไม่ต้องสร้างเวกเตอร์ใหม่";
+    dictDetails.appendChild(dictHint);
+
+    const dictGrid = document.createElement("div");
+    dictGrid.style.display = "grid";
+    dictGrid.style.gridTemplateColumns = "repeat(auto-fill, minmax(290px, 1fr))";
+    dictGrid.style.gap = "8px";
+
+    const tblInputs = [];
+    for (const cm of colMetaList) {
+      const itemDiv = document.createElement("div");
+      itemDiv.style.display = "flex";
+      itemDiv.style.flexDirection = "column";
+      itemDiv.style.gap = "2px";
+
+      const cLbl = document.createElement("label");
+      cLbl.style.fontSize = "12px";
+      cLbl.style.fontWeight = "600";
+      cLbl.textContent = cm.label;
+
+      const cInp = document.createElement("input");
+      cInp.type = "text";
+      cInp.placeholder = "คำอธิบายสั้นๆ (เว้นว่างได้)";
+      cInp.style.padding = "5px 8px";
+      cInp.style.fontSize = "12.5px";
+      cInp.dataset.colName = cm.label;
+      cInp.dataset.colSql = cm.sql;
+
+      tblInputs.push(cInp);
+      itemDiv.append(cLbl, cInp);
+      dictGrid.appendChild(itemDiv);
+    }
+    if (tblName) descInputsByTable[tblName] = { inputs: tblInputs, summaryEl: dictSummary };
+
+    const saveDictBtn = document.createElement("button");
+    saveDictBtn.type = "button";
+    saveDictBtn.className = "primary";
+    saveDictBtn.style.marginTop = "10px";
+    saveDictBtn.textContent = "💾 บันทึกคำอธิบายคอลัมน์ (มีผลทันที)";
+    saveDictBtn.addEventListener("click", async () => {
+      if (!tblName) return;
+      saveDictBtn.disabled = true;
+      const descriptions = {};
+      let filledCount = 0;
+      for (const inp of tblInputs) {
+        const val = inp.value.trim();
+        if (val) {
+          descriptions[inp.dataset.colName] = val;
+          filledCount++;
+        }
+      }
+      try {
+        await api("PUT", `/settings/tables/${tblName}/descriptions`, { descriptions });
+        dictSummary.textContent =
+          filledCount > 0
+            ? `📖 กำหนดคำอธิบายความหมายคอลัมน์ (ตั้งค่าแล้ว ${filledCount} คอลัมน์)`
+            : "📖 กำหนดคำอธิบายความหมายคอลัมน์ (Data Dictionary — แก้ปัญหาชื่อคอลัมน์กำกวม)";
+        $("#st-ok").textContent = `บันทึกคำอธิบายคอลัมน์ของตาราง ${srcName} เรียบร้อยแล้ว (มีผลทันที)`;
+        $("#st-ok").hidden = false;
+      } catch (e) {
+        $("#st-msg").textContent = e.message;
+      } finally {
+        saveDictBtn.disabled = false;
+      }
+    });
+
+    dictDetails.append(dictGrid, saveDictBtn);
+
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "btn-secondary";
-    saveBtn.textContent = "บันทึกคอลัมน์และสร้างเวกเตอร์ตารางนี้ใหม่";
+    saveBtn.textContent = "บันทึกคอลัมน์ข้อความยาวและสร้างเวกเตอร์ตารางนี้ใหม่";
     saveBtn.addEventListener("click", async () => {
       if (!tblName) return;
       saveBtn.disabled = true;
@@ -2320,10 +3624,40 @@ function renderTablesSettings(tables) {
       }
     });
 
-    row.append(head, sub, colsWrap, saveBtn);
+    row.append(head, sub, colsWrap, dictDetails, saveBtn);
     box.appendChild(row);
   }
+
+  // โหลดคำอธิบายคอลัมน์ที่เคยบันทึกไว้มาเติมลงในช่องกรอก
+  api("GET", "/settings/table-descriptions")
+    .then((allDescs) => {
+      if (!allDescs || typeof allDescs !== "object") return;
+      for (const [tName, dMap] of Object.entries(allDescs)) {
+        const entry = descInputsByTable[tName];
+        if (!entry || !dMap) continue;
+        const normMap = {};
+        for (const [k, v] of Object.entries(dMap)) {
+          normMap[k.toLowerCase().replace(/[\s_]+/g, "")] = v;
+        }
+        let cnt = 0;
+        for (const inp of entry.inputs) {
+          const c1 = inp.dataset.colName || "";
+          const c2 = inp.dataset.colSql || "";
+          const nk = c1.toLowerCase().replace(/[\s_]+/g, "");
+          const val = dMap[c1] || dMap[c2] || normMap[nk] || "";
+          if (val) {
+            inp.value = val;
+            cnt++;
+          }
+        }
+        if (cnt > 0) {
+          entry.summaryEl.textContent = `📖 กำหนดคำอธิบายความหมายคอลัมน์ (ตั้งค่าแล้ว ${cnt} คอลัมน์)`;
+        }
+      }
+    })
+    .catch(() => {});
 }
+
 
 function collectFormModelParams() {
   return {
@@ -2522,7 +3856,74 @@ async function triggerRebuildAll() {
 if ($("#st-rebuild-btn")) $("#st-rebuild-btn").addEventListener("click", triggerRebuildAll);
 if ($("#st-force-rebuild")) $("#st-force-rebuild").addEventListener("click", triggerRebuildAll);
 
-// ---------- Connections (AI Gateways + Tavily Web Search + เพิ่ม Gateway ใหม่ได้) ----------
+// ---------- Connections (4 หมวดหมู่: LLM / Embedding / Web Search / API Data Provider + ปุ่มทดสอบทุกจุด) ----------
+async function runSingleConnTest(payload, btn, resEl) {
+  if (!btn || !resEl) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "กำลังทดสอบ...";
+  resEl.hidden = false;
+  resEl.className = "st-test-res";
+  resEl.textContent = "กำลังทดสอบการเชื่อมต่อ...";
+  try {
+    let r;
+    try {
+      r = await api("POST", "/settings/connections/test", payload);
+    } catch (e1) {
+      if ((String(e1.message).includes("404") || String(e1.message).includes("Not Found")) && (payload.category === "llm" || payload.category === "embedding")) {
+        const baseProv = (payload.conn_id || "").replace(/^emb_/, "") || "custom";
+        const fbParams = {
+          ...collectFormModelParams(),
+          target: payload.category,
+          llm_provider: payload.category === "llm" ? baseProv : $("#st-llm-provider").value,
+          embedding_provider: payload.category === "embedding" ? baseProv : $("#st-emb-provider").value,
+        };
+        if (payload.url) fbParams.custom_base_url = payload.url;
+        if (payload.model && payload.category === "llm") fbParams.custom_model = payload.model;
+        if (payload.model && payload.category === "embedding") fbParams.custom_embedding_model = payload.model;
+        const r2 = await api("POST", "/settings/test", fbParams);
+        r = {
+          provider: r2.provider,
+          model: r2.model,
+          detail: r2.reply ? `ตอบกลับ: "${r2.reply}"` : `เวกเตอร์ ${r2.dimensions} มิติ`,
+          ms: r2.ms,
+        };
+      } else {
+        throw e1;
+      }
+    }
+    resEl.classList.add("ok");
+    resEl.textContent = `✓ สำเร็จ (${r.provider}${r.model ? " · " + r.model : ""}) — ${r.detail} (${r.ms} ms)`;
+  } catch (err) {
+    resEl.classList.add("err");
+    resEl.textContent = `✗ ${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+function syncAddGwFields() {
+  const cat = $("#gw-category") ? $("#gw-category").value : "llm";
+  if ($("#gw-model-row")) $("#gw-model-row").hidden = !(cat === "llm" || cat === "embedding");
+  if ($("#gw-data-fields")) $("#gw-data-fields").hidden = cat !== "data_api";
+  if ($("#gw-url")) {
+    const ph = {
+      llm: "https://api.example.com/v1",
+      embedding: "https://api.example.com/v1",
+      web_search: "https://api.tavily.com",
+      data_api: "https://opend.data.go.th/get-ckan/datastore_search",
+    };
+    $("#gw-url").placeholder = ph[cat] || "https://api.example.com";
+  }
+  if ($("#gw-model")) {
+    $("#gw-model").placeholder = cat === "embedding" ? "เช่น bge-m3 หรือ text-embedding-3-small" : "เช่น gpt-4o-mini";
+    if (cat === "embedding" && $("#gw-model").value === "gpt-4o-mini") $("#gw-model").value = "bge-m3";
+    if (cat === "llm" && $("#gw-model").value === "bge-m3") $("#gw-model").value = "gpt-4o-mini";
+  }
+  if ($("#add-gw-test-res")) $("#add-gw-test-res").hidden = true;
+}
+
 function ensureAddGatewayModal() {
   if ($("#modal-add-gw")) return;
   const wrap = document.createElement("div");
@@ -2532,35 +3933,51 @@ function ensureAddGatewayModal() {
   wrap.innerHTML = `
     <form id="form-add-gw" class="modal-dialog">
       <div class="modal-head">
-        <span>+ เพิ่ม AI / API Gateway หรือ Search Provider</span>
+        <span>+ เพิ่ม AI / Embedding / Search หรือ API Data Provider</span>
         <button type="button" id="close-add-gw" class="modal-close">✕</button>
       </div>
       <div class="st-row">
-        <label for="gw-category">ประเภทผู้ให้บริการ (Category)</label>
+        <label for="gw-category">หมวดหมู่ผู้ให้บริการ (Category)</label>
         <select id="gw-category">
-          <option value="llm">AI / LLM &amp; Embedding Gateway (OpenAI-Compatible)</option>
-          <option value="web_search">Web Search &amp; Crawling API</option>
+          <option value="llm">🤖 AI / LLM Gateway (OpenAI-Compatible)</option>
+          <option value="embedding">🧬 Embedding Gateway (/v1/embeddings)</option>
+          <option value="web_search">🌐 Web Search &amp; Crawling Provider</option>
+          <option value="data_api">📊 API Data Provider (เช่น Data.go.th CKAN API)</option>
         </select>
       </div>
       <div class="st-row">
-        <label for="gw-name">ชื่อผู้ให้บริการ (Name)</label>
-        <input id="gw-name" type="text" required placeholder="เช่น vLLM Internal, Ollama, Jina Reader">
+        <label for="gw-name">ชื่อผู้ให้บริการ / ชุดข้อมูล (Name)</label>
+        <input id="gw-name" type="text" required placeholder="เช่น vLLM, Ollama, ข้อมูลพื้นที่ป่าไม้ Data.go.th">
       </div>
       <div class="st-row">
-        <label for="gw-url">API Base URL</label>
-        <input id="gw-url" type="url" required placeholder="https://api.example.com/v1">
+        <label for="gw-url">API Base URL / Endpoint</label>
+        <input id="gw-url" type="url" required placeholder="https://opend.data.go.th/get-ckan/datastore_search">
       </div>
       <div class="st-row" id="gw-model-row">
         <label for="gw-model">ชื่อโมเดลเริ่มต้น (Default Model)</label>
-        <input id="gw-model" type="text" value="gpt-4o-mini" placeholder="เช่น qwen2.5:14b">
+        <input id="gw-model" type="text" value="gpt-4o-mini" placeholder="เช่น gpt-4o-mini หรือ bge-m3">
+      </div>
+      <div id="gw-data-fields" hidden>
+        <div class="st-row">
+          <label for="gw-auth-header">HTTP Header สำหรับส่งคีย์ (Data.go.th ใช้คำว่า api-key)</label>
+          <input id="gw-auth-header" type="text" value="api-key" placeholder="api-key หรือ Authorization">
+        </div>
+        <div class="st-row">
+          <label for="gw-resource-id">รหัสทรัพยากรชุดข้อมูล (resource_id — เว้นว่างได้หากแนบใน URL แล้ว)</label>
+          <input id="gw-resource-id" type="text" placeholder="เช่น d0c73565-ebe4-4890-a88d-3a2b44b0bf43">
+        </div>
       </div>
       <div class="st-row">
-        <label for="gw-key">Bearer API Key (เว้นว่างได้หากไม่ใช้)</label>
-        <input id="gw-key" type="password" placeholder="sk-...">
+        <label for="gw-key">API Key / User Token (เว้นว่างได้หากไม่ใช้)</label>
+        <input id="gw-key" type="password" placeholder="ระบุ API Key หรือ User Token">
       </div>
-      <div class="modal-foot">
-        <button type="button" id="cancel-add-gw" class="btn-secondary">ยกเลิก</button>
-        <button type="submit" class="primary">บันทึก Gateway</button>
+      <div id="add-gw-test-res" class="st-test-res" hidden></div>
+      <div class="modal-foot-between">
+        <button type="button" id="btn-test-add-gw" class="btn-secondary">⚡ ทดสอบเชื่อมต่อ</button>
+        <div class="st-btn-group">
+          <button type="button" id="cancel-add-gw" class="btn-secondary">ยกเลิก</button>
+          <button type="submit" class="primary">บันทึก Provider</button>
+        </div>
       </div>
     </form>
   `;
@@ -2568,28 +3985,46 @@ function ensureAddGatewayModal() {
 
   $("#close-add-gw").addEventListener("click", () => (wrap.hidden = true));
   $("#cancel-add-gw").addEventListener("click", () => (wrap.hidden = true));
-  $("#gw-category").addEventListener("change", () => {
-    $("#gw-model-row").hidden = $("#gw-category").value === "web_search";
+  $("#gw-category").addEventListener("change", syncAddGwFields);
+
+  $("#btn-test-add-gw").addEventListener("click", () => {
+    const category = $("#gw-category").value;
+    runSingleConnTest(
+      {
+        category,
+        url: $("#gw-url").value.trim(),
+        api_key: $("#gw-key").value.trim(),
+        model: $("#gw-model").value.trim(),
+        auth_header: $("#gw-auth-header") ? $("#gw-auth-header").value.trim() : "",
+        resource_id: $("#gw-resource-id") ? $("#gw-resource-id").value.trim() : "",
+      },
+      $("#btn-test-add-gw"),
+      $("#add-gw-test-res")
+    );
   });
+
   $("#form-add-gw").addEventListener("submit", async (e) => {
     e.preventDefault();
     const category = $("#gw-category").value;
     const name = $("#gw-name").value.trim();
     const url = $("#gw-url").value.trim();
-    const default_model = $("#gw-model").value.trim() || "gpt-4o-mini";
+    const default_model = $("#gw-model").value.trim();
     const api_key = $("#gw-key").value.trim();
+    const auth_header = $("#gw-auth-header") ? $("#gw-auth-header").value.trim() : "";
+    const resource_id = $("#gw-resource-id") ? $("#gw-resource-id").value.trim() : "";
     try {
       const updated = await api("POST", "/settings/connections", {
         name,
         url,
         api_key,
         category,
-        api_type: category === "web_search" ? "Web Search / Crawling API" : "OpenAI-Compatible Gateway",
         default_model,
+        auth_header,
+        resource_id,
       });
       wrap.hidden = true;
       populateSettingsForm(updated);
-      $("#st-ok").textContent = `เพิ่ม "${name}" เข้าสู่รายการเชื่อมต่อแล้ว`;
+      $("#st-ok").textContent = `เพิ่ม "${name}" เข้าสู่หมวดหมู่เรียบร้อยแล้ว`;
       $("#st-ok").hidden = false;
     } catch (err) {
       uiAlert(err.message, "เพิ่มการเชื่อมต่อไม่สำเร็จ");
@@ -2600,12 +4035,79 @@ function ensureAddGatewayModal() {
 function openAddGatewayModal() {
   ensureAddGatewayModal();
   $("#gw-category").value = "llm";
-  $("#gw-model-row").hidden = false;
   $("#gw-name").value = "";
   $("#gw-url").value = "";
   $("#gw-model").value = "gpt-4o-mini";
+  if ($("#gw-auth-header")) $("#gw-auth-header").value = "api-key";
+  if ($("#gw-resource-id")) $("#gw-resource-id").value = "";
   $("#gw-key").value = "";
+  syncAddGwFields();
   $("#modal-add-gw").hidden = false;
+}
+
+function ensureEditConnModalExtras() {
+  const form = $("#form-conn");
+  if (!form || $("#conn-category")) return;
+  const idInput = $("#conn-id");
+  const catInput = document.createElement("input");
+  catInput.type = "hidden";
+  catInput.id = "conn-category";
+  idInput.insertAdjacentElement("afterend", catInput);
+
+  const urlRow = $("#conn-url") ? $("#conn-url").closest(".st-row") : null;
+  if (urlRow) {
+    urlRow.id = "conn-url-row";
+    const extraHtml = document.createElement("div");
+    extraHtml.innerHTML = `
+      <div class="st-row" id="conn-model-row" hidden>
+        <label for="conn-model">โมเดลที่ใช้ทดสอบ / ค่าเริ่มต้น (Model)</label>
+        <input id="conn-model" type="text" placeholder="เช่น gpt-4o-mini หรือ bge-m3">
+      </div>
+      <div class="st-row" id="conn-header-row" hidden>
+        <label for="conn-auth-header">ชื่อ HTTP Header สำหรับส่ง API Key (เช่น api-key หรือ Authorization)</label>
+        <input id="conn-auth-header" type="text" placeholder="api-key">
+      </div>
+      <div class="st-row" id="conn-resource-row" hidden>
+        <label for="conn-resource-id">Resource ID สำหรับทดสอบ CKAN Data API</label>
+        <input id="conn-resource-id" type="text" placeholder="ระบุรหัสทรัพยากร (resource_id) จาก data.go.th">
+      </div>
+    `;
+    urlRow.insertAdjacentElement("afterend", extraHtml);
+  }
+  const keyRow = $("#conn-key") ? $("#conn-key").closest(".st-row") : null;
+  if (keyRow) keyRow.id = "conn-key-row";
+
+  const foot = form.querySelector(".modal-foot, .modal-foot-between");
+  if (foot && !$("#test-conn-modal-btn")) {
+    const resDiv = document.createElement("div");
+    resDiv.id = "modal-conn-test-res";
+    resDiv.className = "st-test-res";
+    resDiv.hidden = true;
+    foot.insertAdjacentElement("beforebegin", resDiv);
+
+    foot.className = "modal-foot-between";
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.id = "test-conn-modal-btn";
+    testBtn.className = "btn-secondary";
+    testBtn.textContent = "⚡ ทดสอบเชื่อมต่อ";
+    testBtn.addEventListener("click", () => {
+      runSingleConnTest(
+        {
+          conn_id: $("#conn-id").value,
+          category: $("#conn-category") ? $("#conn-category").value : "llm",
+          url: $("#conn-url").value.trim(),
+          api_key: $("#conn-key").value.trim(),
+          model: $("#conn-model") ? $("#conn-model").value.trim() : "",
+          auth_header: $("#conn-auth-header") ? $("#conn-auth-header").value.trim() : "",
+          resource_id: $("#conn-resource-id") ? $("#conn-resource-id").value.trim() : "",
+        },
+        testBtn,
+        resDiv
+      );
+    });
+    foot.prepend(testBtn);
+  }
 }
 
 function renderConnectionsList(s) {
@@ -2624,23 +4126,131 @@ function renderConnectionsList(s) {
     addBtn.type = "button";
     addBtn.id = "btn-add-gateway";
     addBtn.className = "primary";
-    addBtn.textContent = "+ เพิ่ม AI / API Gateway";
+    addBtn.textContent = "+ เพิ่ม AI / API Provider";
     addBtn.addEventListener("click", openAddGatewayModal);
     headerEl.appendChild(addBtn);
   }
 
-  const activeProv = s.llm_provider || "matcha";
-  const allConns = s.connections || [];
-  const llmConns = allConns.filter((c) => c.category !== "web_search" && c.id !== "tavily");
-  const webConns = allConns.filter((c) => c.category === "web_search" || c.id === "tavily");
+  const activeLlm = s.llm_provider || "matcha";
+  const activeEmb = s.embedding_provider || "huggingface";
+  const rawConns = Array.isArray(s.connections) ? [...s.connections] : [];
+  const byId = Object.fromEntries(rawConns.map((c) => [c.id, c]));
 
-  const renderGroup = (titleText, items, isWebGroup) => {
+  if (!rawConns.some((c) => c.category === "embedding")) {
+    const mConn = byId.matcha || {};
+    const oConn = byId.openrouter || {};
+    const gConn = byId.gemini || {};
+    const cConn = byId.custom || {};
+    rawConns.push(
+      {
+        id: "emb_huggingface",
+        provider_key: "huggingface",
+        name: "HuggingFace Local Embeddings (ในเครื่อง)",
+        url: "",
+        default_model: s.hf_embedding_model || "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        has_key: true,
+        masked_key: "Local CPU (ไม่ต้องใช้คีย์)",
+        api_type: "Local Sentence-Transformers",
+        category: "embedding",
+      },
+      {
+        id: "emb_matcha",
+        provider_key: "matcha",
+        name: "Matcha Embedding Gateway",
+        url: mConn.url || "https://aigateway.ntictsolution.com/v1",
+        default_model: s.matcha_embedding_model || "Qwen3-Embedding-4B",
+        has_key: Boolean(mConn.has_key),
+        masked_key: mConn.masked_key || "",
+        api_type: "Embeddings (/v1/embeddings)",
+        category: "embedding",
+      },
+      {
+        id: "emb_openrouter",
+        provider_key: "openrouter",
+        name: "OpenRouter Embeddings",
+        url: oConn.url || "https://openrouter.ai/api/v1",
+        default_model: s.openrouter_embedding_model || "openai/text-embedding-3-small",
+        has_key: Boolean(oConn.has_key),
+        masked_key: oConn.masked_key || "",
+        api_type: "Embeddings (/v1/embeddings)",
+        category: "embedding",
+      },
+      {
+        id: "emb_gemini",
+        provider_key: "gemini",
+        name: "Google Gemini Embeddings",
+        url: gConn.url || "https://generativelanguage.googleapis.com",
+        default_model: s.gemini_embedding_model || "models/gemini-embedding-001",
+        has_key: Boolean(gConn.has_key),
+        masked_key: gConn.masked_key || "",
+        api_type: "Gemini Embeddings",
+        category: "embedding",
+      },
+      {
+        id: "emb_custom",
+        provider_key: "custom",
+        name: "Custom / Ollama Embedding Gateway",
+        url: cConn.url || s.custom_base_url || "http://localhost:11434/v1",
+        default_model: s.custom_embedding_model || "bge-m3",
+        has_key: Boolean(cConn.has_key),
+        masked_key: cConn.masked_key || "",
+        api_type: "OpenAI-Compatible Embeddings",
+        category: "embedding",
+      }
+    );
+  }
+  if (!rawConns.some((c) => c.category === "data_api")) {
+    rawConns.push({
+      id: "datagoth",
+      name: "Data.go.th — ศูนย์กลางข้อมูลเปิดภาครัฐ (CKAN Data API)",
+      url: "https://opend.data.go.th/get-ckan/datastore_search",
+      auth_header: "api-key",
+      resource_id: "2ed9b52e-5cb9-4a81-bc72-865653b3c42d",
+      has_key: false,
+      masked_key: "",
+      api_type: "CKAN Data API (GET Header: api-key)",
+      category: "data_api",
+    });
+  }
+  const allConns = rawConns;
+
+  const groups = [
+    {
+      key: "llm",
+      title: "🤖 1. AI / LLM Gateways (โมเดลภาษาหลัก)",
+      items: allConns.filter((c) => (c.category || "llm") === "llm"),
+    },
+    {
+      key: "embedding",
+      title: "🧬 2. Embedding Gateways (แปลงข้อความเป็นเวกเตอร์ค้นหา)",
+      items: allConns.filter((c) => c.category === "embedding"),
+    },
+    {
+      key: "web_search",
+      title: "🌐 3. Web Search & Crawling Providers (ค้นหาเว็บไซต์)",
+      items: allConns.filter((c) => c.category === "web_search" || c.id === "tavily"),
+    },
+    {
+      key: "data_api",
+      title: "📊 4. API Data Providers (ศูนย์กลางข้อมูลเปิดภาครัฐ Data.go.th / REST Data API)",
+      items: allConns.filter((c) => c.category === "data_api"),
+    },
+  ];
+
+  for (const grp of groups) {
+    if (grp.items.length === 0 && grp.key !== "data_api") continue;
     const secHead = document.createElement("div");
     secHead.className = "conn-section-label";
-    secHead.textContent = titleText;
+    secHead.style.marginTop = "16px";
+    secHead.textContent = grp.title;
     box.appendChild(secHead);
 
-    for (const c of items) {
+    for (const c of grp.items) {
+      const itemWrap = document.createElement("div");
+      itemWrap.style.display = "flex";
+      itemWrap.style.flexDirection = "column";
+      itemWrap.style.gap = "4px";
+
       const row = document.createElement("div");
       row.className = "conn-row";
 
@@ -2649,20 +4259,62 @@ function renderConnectionsList(s) {
       const urlDiv = document.createElement("div");
       urlDiv.className = "conn-url";
       urlDiv.textContent = `${c.name}${c.url ? " — " + c.url : ""}`;
+
+      const metaParts = [c.api_type];
+      if (c.default_model) metaParts.push(`Model: ${c.default_model}`);
+      if (c.resource_id) metaParts.push(`resource_id: ${c.resource_id.slice(0, 12)}...`);
+      metaParts.push(
+        c.id === "emb_huggingface"
+          ? c.masked_key
+          : c.has_key
+          ? `API Key: ตั้งค่าแล้ว (${c.masked_key})`
+          : "ยังไม่ได้ตั้ง API Key"
+      );
+
       const subDiv = document.createElement("div");
       subDiv.className = "conn-meta";
-      subDiv.textContent = `${c.api_type} · ${c.has_key ? "API Key: ตั้งค่าแล้ว (" + c.masked_key + ")" : "ยังไม่ได้ตั้ง API Key"}`;
+      subDiv.textContent = metaParts.filter(Boolean).join(" · ");
       info.append(urlDiv, subDiv);
+
+      const inlineTestRes = document.createElement("div");
+      inlineTestRes.className = "st-test-res";
+      inlineTestRes.hidden = true;
 
       const actions = document.createElement("div");
       actions.className = "conn-actions";
+      actions.style.display = "flex";
+      actions.style.alignItems = "center";
+      actions.style.gap = "8px";
+
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "btn-secondary";
+      testBtn.style.padding = "4px 10px";
+      testBtn.style.fontSize = "12.5px";
+      testBtn.textContent = "⚡ ทดสอบ";
+      testBtn.title = `ทดสอบการเชื่อมต่อ ${c.name}`;
+      testBtn.addEventListener("click", () =>
+        runSingleConnTest(
+          {
+            conn_id: c.id,
+            category: grp.key,
+            url: c.url || "",
+            model: c.default_model || "",
+            auth_header: c.auth_header || "",
+            resource_id: c.resource_id || "",
+          },
+          testBtn,
+          inlineTestRes
+        )
+      );
+      actions.appendChild(testBtn);
 
       const gearBtn = document.createElement("button");
       gearBtn.type = "button";
       gearBtn.className = "sb-icon-btn";
       gearBtn.textContent = "⚙️";
-      gearBtn.title = "ตั้งค่า URL / API Key";
-      gearBtn.addEventListener("click", () => openConnModal(c));
+      gearBtn.title = "ตั้งค่า URL / API Key / Model";
+      gearBtn.addEventListener("click", () => openConnModal(c, grp.key));
       actions.appendChild(gearBtn);
 
       if (c.is_custom_added) {
@@ -2680,15 +4332,15 @@ function renderConnectionsList(s) {
         actions.appendChild(delBtn);
       }
 
-      if (!isWebGroup) {
+      if (grp.key === "llm") {
         const toggleLbl = document.createElement("label");
         toggleLbl.className = "switch";
         toggleLbl.title = "คลิกเพื่อเลือกเป็น Active LLM Provider";
         const chk = document.createElement("input");
         chk.type = "checkbox";
         chk.checked =
-          c.id === activeProv ||
-          Boolean(c.is_custom_added && activeProv === "custom" && s.custom_base_url === c.url);
+          c.id === activeLlm ||
+          Boolean(c.is_custom_added && activeLlm === "custom" && s.custom_base_url === c.url);
         chk.addEventListener("change", () => {
           if (c.is_custom_added) {
             $("#st-llm-provider").value = "custom";
@@ -2704,30 +4356,89 @@ function renderConnectionsList(s) {
         slider.className = "slider";
         toggleLbl.append(chk, slider);
         actions.appendChild(toggleLbl);
+      } else if (grp.key === "embedding") {
+        const provKey = c.provider_key || (c.is_custom_added ? "custom" : c.id.replace(/^emb_/, ""));
+        const toggleLbl = document.createElement("label");
+        toggleLbl.className = "switch";
+        toggleLbl.title = "คลิกเพื่อเลือกเป็น Active Embedding Provider";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked =
+          (!c.is_custom_added && provKey === activeEmb) ||
+          Boolean(c.is_custom_added && activeEmb === "custom" && s.custom_base_url === c.url);
+        chk.addEventListener("change", () => {
+          $("#st-emb-provider").value = provKey;
+          if (c.is_custom_added) {
+            if ($("#st-custom-url")) $("#st-custom-url").value = c.url || "";
+            if ($("#st-custom-emb") && c.default_model) $("#st-custom-emb").value = c.default_model;
+          }
+          syncProviderBoxes();
+          $("#settings-form").requestSubmit();
+        });
+        const slider = document.createElement("span");
+        slider.className = "slider";
+        toggleLbl.append(chk, slider);
+        actions.appendChild(toggleLbl);
       } else {
         const badge = document.createElement("span");
         badge.className = "st-pill " + (c.has_key ? "st-ready" : "st-processing");
-        badge.textContent = c.id === "tavily" ? "Web Search (Tavily)" : "Search API";
+        badge.textContent = grp.key === "data_api" ? (c.has_key ? "Data API พร้อมใช้" : "รอตั้ง API Key") : "Search API";
         actions.appendChild(badge);
       }
 
       row.append(info, actions);
-      box.appendChild(row);
+      itemWrap.append(row, inlineTestRes);
+      box.appendChild(itemWrap);
     }
-  };
-
-  renderGroup("🤖 AI / LLM & Embedding Gateways", llmConns, false);
-  renderGroup("🌐 Web Search & Crawling Providers (ปัจจุบันใช้ Tavily)", webConns, true);
+  }
 }
 
-function openConnModal(c) {
+function openConnModal(c, categoryKey = "llm") {
+  ensureEditConnModalExtras();
+  const cat = c.category || categoryKey || "llm";
   $("#conn-id").value = c.id;
+  if ($("#conn-category")) $("#conn-category").value = cat;
   $("#modal-conn-title").textContent = `Edit Connection — ${c.name}`;
   $("#conn-url").value = c.url || "";
-  $("#conn-key").value = c.masked_key || "";
+  if ($("#conn-url-row")) $("#conn-url-row").hidden = c.id === "emb_huggingface";
+  if ($("#conn-key-row")) $("#conn-key-row").hidden = c.id === "emb_huggingface";
+
+  if ($("#conn-model-row")) {
+    $("#conn-model-row").hidden = !(cat === "llm" || cat === "embedding");
+    $("#conn-model").value = c.default_model || "";
+  }
+  if ($("#conn-header-row")) {
+    $("#conn-header-row").hidden = cat !== "data_api";
+    $("#conn-auth-header").value = c.auth_header || "api-key";
+  }
+  if ($("#conn-resource-row")) {
+    $("#conn-resource-row").hidden = cat !== "data_api";
+    $("#conn-resource-id").value = c.resource_id || "";
+  }
+
+  $("#conn-key").value = c.id === "emb_huggingface" ? "" : c.masked_key || "";
   $("#conn-key").type = "password";
-  $("#conn-api-type").textContent = c.api_type || "Chat Completions";
+  $("#conn-api-type").textContent = c.api_type || "API Gateway";
+  if ($("#modal-conn-test-res")) $("#modal-conn-test-res").hidden = true;
   $("#modal-conn").hidden = false;
+}
+
+if ($("#test-conn-modal-btn")) {
+  $("#test-conn-modal-btn").addEventListener("click", () => {
+    runSingleConnTest(
+      {
+        conn_id: $("#conn-id").value,
+        category: $("#conn-category") ? $("#conn-category").value : "llm",
+        url: $("#conn-url").value.trim(),
+        api_key: $("#conn-key").value.trim(),
+        model: $("#conn-model") ? $("#conn-model").value.trim() : "",
+        auth_header: $("#conn-auth-header") ? $("#conn-auth-header").value.trim() : "",
+        resource_id: $("#conn-resource-id") ? $("#conn-resource-id").value.trim() : "",
+      },
+      $("#test-conn-modal-btn"),
+      $("#modal-conn-test-res")
+    );
+  });
 }
 
 if ($("#close-conn-modal")) $("#close-conn-modal").addEventListener("click", () => ($("#modal-conn").hidden = true));
@@ -2745,8 +4456,17 @@ if ($("#form-conn")) {
     const cid = $("#conn-id").value;
     const url = $("#conn-url").value.trim();
     const api_key = $("#conn-key").value.trim();
+    const default_model = $("#conn-model") ? $("#conn-model").value.trim() : undefined;
+    const auth_header = $("#conn-auth-header") ? $("#conn-auth-header").value.trim() : undefined;
+    const resource_id = $("#conn-resource-id") ? $("#conn-resource-id").value.trim() : undefined;
     try {
-      const updated = await api("PUT", `/settings/connections/${cid}`, { url, api_key });
+      const updated = await api("PUT", `/settings/connections/${cid}`, {
+        url,
+        api_key,
+        default_model,
+        auth_header,
+        resource_id,
+      });
       $("#modal-conn").hidden = true;
       populateSettingsForm(updated);
       if ($("#st-ok")) {
@@ -2919,7 +4639,28 @@ function renderUsersTable() {
 
     const av = document.createElement("span");
     av.className = "avatar-circle sm";
-    av.textContent = u.username.slice(0, 2).toUpperCase();
+    const avatarUrl = (u.avatar_url || "").trim();
+    if (avatarUrl) {
+      av.style.overflow = "hidden";
+      av.style.padding = "0";
+      av.style.background = "transparent";
+      const img = document.createElement("img");
+      img.src = avatarUrl;
+      img.alt = u.username;
+      img.style.width = "100%";
+      img.style.height = "100%";
+      img.style.objectFit = "cover";
+      img.style.borderRadius = "50%";
+      img.style.display = "block";
+      img.addEventListener("error", () => {
+        av.removeAttribute("style");
+        av.replaceChildren();
+        av.textContent = (u.username || "U").slice(0, 2).toUpperCase();
+      });
+      av.appendChild(img);
+    } else {
+      av.textContent = (u.username || "U").slice(0, 2).toUpperCase();
+    }
 
     const textCol = document.createElement("div");
     const topLine = document.createElement("div");
@@ -3015,6 +4756,7 @@ function renderUsersTable() {
     tbody.appendChild(tr);
   }
 }
+
 
 async function loadUsers() {
   const data = await api("GET", "/users");
@@ -3136,5 +4878,426 @@ if ($("#form-user")) {
   } catch (err) {
     console.error("Boot error:", err);
     showAuth();
+  }
+})();
+
+// ---------- ระบบตั้งค่าชื่อแบรนด์/โลโก้ (วงกลม) และรูปโปรไฟล์ส่วนตัว (User Avatar) ----------
+let appBranding = { app_name: "AI Agent", app_icon: "" };
+
+async function uploadAvatarFileToServer(file, kind = "user") {
+  if (!file) throw new Error("ไม่ได้เลือกไฟล์รูปภาพ");
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch(`/web/upload-avatar?kind=${encodeURIComponent(kind)}`, {
+    method: "POST",
+    credentials: "same-origin",
+    body: fd,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `อัปโหลดรูปไม่สำเร็จ (${res.status})`);
+  }
+  return data.url;
+}
+
+function isImageUrl(url) {
+  const s = String(url || "").trim();
+  return s.startsWith("/web/avatars/") || s.startsWith("http://") || s.startsWith("https://");
+}
+
+function renderAvatarElement(el, avatarUrl, fallbackText) {
+  if (!el) return;
+  const cleanUrl = String(avatarUrl || "").trim();
+  el.style.borderRadius = "50%";
+  el.style.overflow = "hidden";
+  if (isImageUrl(cleanUrl)) {
+    el.textContent = "";
+    el.style.background = "transparent";
+    el.style.padding = "0";
+    const img = document.createElement("img");
+    img.src = cleanUrl;
+    img.alt = "avatar";
+    img.style.width = "100%";
+    img.style.height = "100%";
+    img.style.objectFit = "cover";
+    img.style.borderRadius = "50%";
+    img.style.display = "block";
+    img.onerror = () => {
+      el.style.background = "";
+      el.replaceChildren();
+      el.textContent = fallbackText || "U";
+    };
+    el.replaceChildren(img);
+  } else {
+    el.style.background = "";
+    el.style.padding = "";
+    el.replaceChildren();
+    el.textContent = fallbackText || "U";
+  }
+}
+
+function applyBrandingToDOM() {
+  const brandName = appBranding.app_name || "AI Agent";
+  const brandIcon = String(appBranding.app_icon || "").trim();
+  const hasImg = isImageUrl(brandIcon);
+
+  document.title = brandName;
+
+  // 1. หัวมุมซ้ายบนของ Sidebar (โลโก้ในกรอบวงกลม + ชื่อระบบ)
+  const sbToggle = document.querySelector("#app .sidebar-toggle");
+  const sbHead = sbToggle ? sbToggle.parentElement : null;
+  if (sbHead) {
+    let brandEl = sbHead.querySelector(".custom-brand-wrap");
+    if (!brandEl) {
+      const origTitleEl = Array.from(sbHead.children).find(
+        (el) => el !== sbToggle && !el.classList.contains("sidebar-toggle")
+      );
+      if (origTitleEl) {
+        origTitleEl.classList.add("custom-brand-wrap");
+        origTitleEl.style.display = "inline-flex";
+        origTitleEl.style.alignItems = "center";
+        origTitleEl.style.gap = "9px";
+        brandEl = origTitleEl;
+      }
+    }
+    if (brandEl) {
+      brandEl.replaceChildren();
+      const badge = document.createElement("span");
+      badge.className = "avatar-circle sm";
+      badge.style.width = "28px";
+      badge.style.height = "28px";
+      badge.style.borderRadius = "50%";
+      badge.style.overflow = "hidden";
+      badge.style.flexShrink = "0";
+      renderAvatarElement(badge, hasImg ? brandIcon : "", brandName.slice(0, 2).toUpperCase());
+      brandEl.appendChild(badge);
+
+      const txtSpan = document.createElement("span");
+      txtSpan.className = "sb-text";
+      txtSpan.style.fontWeight = "700";
+      txtSpan.textContent = brandName;
+      brandEl.appendChild(txtSpan);
+    }
+  }
+
+  // 2. หน้า Login (#auth)
+  const authH1 = document.querySelector("#auth h1, #auth .auth-title");
+  if (authH1) {
+    authH1.style.display = "flex";
+    authH1.style.alignItems = "center";
+    authH1.style.justifyContent = "center";
+    authH1.style.gap = "10px";
+    authH1.replaceChildren();
+    if (hasImg) {
+      const aImg = document.createElement("img");
+      aImg.src = brandIcon;
+      aImg.alt = "logo";
+      aImg.style.width = "38px";
+      aImg.style.height = "38px";
+      aImg.style.borderRadius = "50%";
+      aImg.style.objectFit = "cover";
+      authH1.appendChild(aImg);
+    }
+    authH1.appendChild(document.createTextNode(brandName));
+  }
+
+  // 3. ไอคอนวงกลมตรงกลางหน้าแชทว่าง (.empty-icon)
+  const emptyIco = document.querySelector("#messages .empty-icon");
+  if (emptyIco) {
+    if (hasImg) {
+      emptyIco.innerHTML = `<img src="${escapeHtml(brandIcon)}" alt="logo" style="width:56px;height:56px;border-radius:50%;object-fit:cover;box-shadow:0 2px 8px rgba(0,0,0,0.15)">`;
+    } else {
+      emptyIco.textContent = "✦";
+    }
+  }
+  if ($("#input")) {
+    $("#input").placeholder = `พิมพ์คำถาม หรือสั่งงาน ${brandName}... (Enter = ส่ง, Shift+Enter = ขึ้นบรรทัดใหม่, Esc = หยุดตอบ)`;
+  }
+}
+
+function ensureAdminBrandingCard() {
+  const connPanel = $("#st-panel-connections");
+  if (!connPanel || $("#admin-branding-card")) return;
+
+  const card = document.createElement("div");
+  card.id = "admin-branding-card";
+  card.className = "kb-card";
+  card.style.marginBottom = "14px";
+  card.innerHTML = `
+    <div class="st-head-between">
+      <div>
+        <div class="kb-card-title">🎨 ตั้งค่าชื่อระบบและรูปโลโก้ (System Branding)</div>
+        <div class="meta">เปลี่ยนชื่อระบบมุมซ้ายบนและอัปโหลดรูปโลโก้ประจำระบบ (แสดงในกรอบวงกลม)</div>
+      </div>
+      <button type="button" id="btn-save-branding" class="primary">💾 บันทึกชื่อและโลโก้</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:10px">
+      <div id="brand-icon-preview" class="avatar-circle" style="width:56px;height:56px;font-size:18px;border-radius:50%;overflow:hidden;flex-shrink:0">AI</div>
+      <div style="flex:1;min-width:220px">
+        <label for="st-brand-name" style="font-size:12.5px;font-weight:600">ชื่อระบบ (Display Name)</label>
+        <input id="st-brand-name" type="text" maxlength="60" placeholder="เช่น AI Agent หรือ NT Smart Agent">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px">
+        <label style="font-size:12.5px;font-weight:600">รูปโลโก้ระบบ (กรอบวงกลม)</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <label class="btn-secondary" style="cursor:pointer;white-space:nowrap;padding:7px 12px;font-size:12.5px;margin:0">
+            📷 อัปโหลดรูปโลโก้...
+            <input id="st-brand-file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" hidden>
+          </label>
+          <button type="button" id="btn-reset-brand-ico" class="btn-secondary" style="padding:7px 10px;font-size:12.5px">ลบรูปโลโก้</button>
+        </div>
+      </div>
+    </div>
+  `;
+  connPanel.prepend(card);
+
+  let pendingIconVal = isImageUrl(appBranding.app_icon) ? appBranding.app_icon : "";
+  const syncPreview = () => {
+    const nm = ($("#st-brand-name").value || appBranding.app_name || "AI").trim();
+    renderAvatarElement($("#brand-icon-preview"), pendingIconVal, nm.slice(0, 2).toUpperCase());
+  };
+
+  $("#st-brand-name").value = appBranding.app_name || "AI Agent";
+  syncPreview();
+
+  $("#st-brand-name").addEventListener("input", syncPreview);
+
+  $("#st-brand-file").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      pendingIconVal = await uploadAvatarFileToServer(file, "brand");
+      syncPreview();
+    } catch (err) {
+      uiAlert(err.message, "อัปโหลดรูปโลโก้ไม่สำเร็จ");
+    }
+    e.target.value = "";
+  });
+
+  $("#btn-reset-brand-ico").addEventListener("click", () => {
+    pendingIconVal = "";
+    syncPreview();
+  });
+
+  $("#btn-save-branding").addEventListener("click", async () => {
+    const btn = $("#btn-save-branding");
+    btn.disabled = true;
+    try {
+      const updated = await api("PUT", "/settings/branding", {
+        app_name: $("#st-brand-name").value.trim() || "AI Agent",
+        app_icon: pendingIconVal || "",
+      });
+      appBranding = updated;
+      applyBrandingToDOM();
+      syncPreview();
+      if ($("#st-ok")) {
+        $("#st-ok").textContent = `อัปเดตชื่อระบบเป็น "${updated.app_name}" และบันทึกโลโก้เรียบร้อยแล้ว`;
+        $("#st-ok").hidden = false;
+      }
+    } catch (err) {
+      uiAlert(err.message, "บันทึกไม่สำเร็จ");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+function openMyProfileModal() {
+  if (!currentUser) return;
+  let modal = $("#modal-my-profile");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-my-profile";
+    modal.className = "modal-backdrop";
+    modal.hidden = true;
+    modal.innerHTML = `
+      <form id="form-my-profile" class="modal-dialog">
+        <div class="modal-head">
+          <span>👤 โปรไฟล์ของฉัน (My Profile)</span>
+          <button type="button" id="close-my-profile" class="modal-close">✕</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:16px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid #3f3f46;margin-bottom:12px">
+          <div id="my-prof-avatar-preview" class="avatar-circle" style="width:68px;height:68px;font-size:22px;border-radius:50%;overflow:hidden;flex-shrink:0">U</div>
+          <div style="display:flex;flex-direction:column;gap:4px;flex:1">
+            <div style="font-weight:700;font-size:15px" id="my-prof-fullname-lbl"></div>
+            <div class="meta" id="my-prof-username-lbl"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+              <label class="btn-secondary" style="cursor:pointer;padding:5px 11px;font-size:12.5px;margin:0">
+                📷 เปลี่ยนรูปโปรไฟล์
+                <input id="my-prof-file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" hidden>
+              </label>
+              <button type="button" id="my-prof-clear-av" class="btn-secondary" style="padding:5px 10px;font-size:12.5px">ลบรูป (ใช้ตัวอักษรย่อ)</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="border-top:1px dashed #3f3f46;padding-top:10px;margin-top:4px">
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px;color:#93c5fd">🔒 เปลี่ยนรหัสผ่าน (เว้นว่างไว้หากต้องการเปลี่ยนเฉพาะรูปโปรไฟล์)</div>
+          <div class="st-row">
+            <label for="my-prof-cur-pw">รหัสผ่านปัจจุบัน (ต้องระบุเพื่อยืนยันตัวตน)</label>
+            <input id="my-prof-cur-pw" type="password" autocomplete="current-password" placeholder="กรอกรหัสผ่านเดิมของคุณ">
+          </div>
+          <div class="reg-name-row">
+            <div class="st-row">
+              <label for="my-prof-new-pw">รหัสผ่านใหม่</label>
+              <input id="my-prof-new-pw" type="password" autocomplete="new-password" placeholder="อย่างน้อย 6 ตัวอักษร">
+            </div>
+            <div class="st-row">
+              <label for="my-prof-conf-pw">ยืนยันรหัสผ่านใหม่</label>
+              <input id="my-prof-conf-pw" type="password" autocomplete="new-password" placeholder="กรอกรหัสผ่านใหม่อีกครั้ง">
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" id="cancel-my-profile" class="btn-secondary">ยกเลิก</button>
+          <button type="submit" class="primary">💾 บันทึกการเปลี่ยนแปลง</button>
+        </div>
+      </form>
+    `;
+    document.body.appendChild(modal);
+    $("#close-my-profile").addEventListener("click", () => (modal.hidden = true));
+    $("#cancel-my-profile").addEventListener("click", () => (modal.hidden = true));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.hidden = true;
+    });
+
+    $("#my-prof-file").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const uploadedUrl = await uploadAvatarFileToServer(file, "user");
+        modal.dataset.pendingAvatar = uploadedUrl;
+        renderAvatarElement(
+          $("#my-prof-avatar-preview"),
+          uploadedUrl,
+          (currentUser.username || "U").slice(0, 2).toUpperCase()
+        );
+      } catch (err) {
+        uiAlert(err.message, "อัปโหลดรูปไม่สำเร็จ");
+      }
+      e.target.value = "";
+    });
+
+    $("#my-prof-clear-av").addEventListener("click", () => {
+      modal.dataset.pendingAvatar = "";
+      renderAvatarElement(
+        $("#my-prof-avatar-preview"),
+        "",
+        (currentUser.username || "U").slice(0, 2).toUpperCase()
+      );
+    });
+
+    $("#form-my-profile").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const curPw = $("#my-prof-cur-pw").value;
+      const newPw = $("#my-prof-new-pw").value;
+      const confPw = $("#my-prof-conf-pw").value;
+
+      if (newPw || confPw) {
+        if (!curPw) {
+          uiAlert("กรุณากรอกรหัสผ่านปัจจุบันเพื่อยืนยันตัวตนก่อนเปลี่ยนรหัสผ่านใหม่", "แจ้งเตือน");
+          return;
+        }
+        if (newPw.length < 6) {
+          uiAlert("รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร", "แจ้งเตือน");
+          return;
+        }
+        if (newPw !== confPw) {
+          uiAlert("รหัสผ่านใหม่และการยืนยันรหัสผ่านใหม่ไม่ตรงกัน", "แจ้งเตือน");
+          return;
+        }
+      }
+
+      try {
+        const updated = await api("PATCH", "/me/profile", {
+          avatar_url: modal.dataset.pendingAvatar ?? "",
+          current_password: curPw || null,
+          new_password: newPw || null,
+        });
+        currentUser = { ...currentUser, ...updated };
+        renderAvatarElement(
+          $("#user-avatar"),
+          currentUser.avatar_url,
+          (currentUser.username || "U").slice(0, 2).toUpperCase()
+        );
+        modal.hidden = true;
+        if (newPw) {
+          uiAlert("บันทึกโปรไฟล์และเปลี่ยนรหัสผ่านใหม่เรียบร้อยแล้ว", "สำเร็จ");
+        }
+      } catch (err) {
+        uiAlert(err.message, "บันทึกโปรไฟล์ไม่สำเร็จ");
+      }
+    });
+  }
+
+  api("GET", "/me/profile")
+    .then((prof) => {
+      currentUser = { ...currentUser, ...prof };
+      const cleanAv = isImageUrl(prof.avatar_url) ? prof.avatar_url : "";
+      modal.dataset.pendingAvatar = cleanAv;
+      const fullName = `${prof.first_name || ""} ${prof.last_name || ""}`.trim();
+      $("#my-prof-fullname-lbl").textContent = fullName || prof.username;
+      $("#my-prof-username-lbl").textContent =
+        `บัญชีผู้ใช้: @${prof.username}` +
+        (prof.email ? ` · ${prof.email}` : "") +
+        (prof.is_admin ? " · Admin" : " · User");
+      $("#my-prof-cur-pw").value = "";
+      $("#my-prof-new-pw").value = "";
+      $("#my-prof-conf-pw").value = "";
+      renderAvatarElement(
+        $("#my-prof-avatar-preview"),
+        cleanAv,
+        (prof.username || "U").slice(0, 2).toUpperCase()
+      );
+      modal.hidden = false;
+    })
+    .catch((err) => uiAlert(err.message, "ไม่สามารถโหลดข้อมูลโปรไฟล์ได้"));
+}
+
+(function initBrandingAndUserAvatar() {
+  api("GET", "/branding")
+    .then((b) => {
+      if (b && typeof b === "object") {
+        appBranding = b;
+        applyBrandingToDOM();
+      }
+    })
+    .catch(() => {});
+
+  for (const sel of ["#user-avatar", "#who"]) {
+    const el = $(sel);
+    if (el) {
+      el.style.cursor = "pointer";
+      el.title = "คลิกเพื่อเปลี่ยนรูปโปรไฟล์หรือเปลี่ยนรหัสผ่าน";
+      el.addEventListener("click", openMyProfileModal);
+    }
+  }
+
+  const syncLoggedUserAvatar = () => {
+    if (!currentUser) return;
+    api("GET", "/me/profile")
+      .then((prof) => {
+        if (prof && prof.username) {
+          currentUser.avatar_url = isImageUrl(prof.avatar_url) ? prof.avatar_url : "";
+          renderAvatarElement(
+            $("#user-avatar"),
+            currentUser.avatar_url,
+            (prof.username || "U").slice(0, 2).toUpperCase()
+          );
+        }
+      })
+      .catch(() => {});
+  };
+
+  setTimeout(syncLoggedUserAvatar, 400);
+  if ($("#auth-form")) {
+    $("#auth-form").addEventListener("submit", () => setTimeout(syncLoggedUserAvatar, 700));
+  }
+  if ($("#open-settings")) {
+    $("#open-settings").addEventListener("click", () => setTimeout(ensureAdminBrandingCard, 150));
+  }
+  if ($("#new-chat")) {
+    $("#new-chat").addEventListener("click", () => setTimeout(applyBrandingToDOM, 30));
   }
 })();

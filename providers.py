@@ -487,16 +487,17 @@ def test_ocr_connection(params: dict) -> dict:
 
         if ocr_prov == "openthai":
             set_runtime_overrides({"OCR_PROVIDER": "openthai"})
-            from extract import _ocr_openthai_png
+            from extract import _current_ocr_engine_label, _ocr_openthai_png
             reply = _ocr_openthai_png(png_bytes)
             ms = int((time.perf_counter() - started) * 1000)
             return {
                 "ok": True,
                 "provider": "openthai",
-                "model": "OpenThai 2.0 OCR Text (ONNX CPU)",
+                "model": f"{_current_ocr_engine_label()} (ONNX CPU)",
                 "reply": reply.strip()[:80] or "(พร้อมใช้งาน)",
                 "ms": ms,
             }
+
 
         import pytesseract
         lang = get_env("OCR_LANG", "tha+eng") or "tha+eng"
@@ -512,3 +513,236 @@ def test_ocr_connection(params: dict) -> dict:
     finally:
         _OVERRIDES.clear()
         _OVERRIDES.update(backup)
+
+def test_single_connection(params: dict) -> dict:
+    """ทดสอบการเชื่อมต่อรายตัวจากหน้า Connections หรือป๊อปอัป Add/Edit (รองรับ llm, embedding, web_search, data_api)"""
+    from db import get_extended_settings
+
+    started = time.perf_counter()
+    category = str(params.get("category") or "llm").strip().lower()
+    conn_id = str(params.get("conn_id") or "").strip().lower()
+    raw_url = str(params.get("url") or "").strip()
+    raw_key = str(params.get("api_key") or "").strip()
+    if "•" in raw_key:
+        raw_key = ""  # ถ้าส่งค่าที่ถูก mask มา ให้ดึงคีย์จริงที่บันทึกไว้ในระบบแทน
+    model = str(params.get("model") or "").strip()
+    auth_header = str(params.get("auth_header") or "").strip()
+    resource_id = str(params.get("resource_id") or "").strip()
+
+    # ดึงคีย์จริงที่เก็บไว้ในระบบหากผู้ใช้ไม่ได้พิมพ์คีย์ใหม่ในฟอร์ม
+    ext = get_extended_settings()
+    saved_custom = next(
+        (c for c in (ext.get("custom_connections") or []) if str(c.get("id", "")).lower() == conn_id),
+        None,
+    )
+    if saved_custom:
+        raw_url = raw_url or str(saved_custom.get("url") or "").strip()
+        raw_key = raw_key or str(saved_custom.get("api_key") or "").strip()
+        model = model or str(saved_custom.get("default_model") or "").strip()
+        auth_header = auth_header or str(saved_custom.get("auth_header") or "").strip()
+        resource_id = resource_id or str(saved_custom.get("resource_id") or "").strip()
+        category = str(params.get("category") or saved_custom.get("category") or category).lower()
+
+    base_id = conn_id.replace("emb_", "", 1) if conn_id.startswith("emb_") else conn_id
+
+    # --- หมวดที่ 1: AI / LLM Gateway ---
+    if category == "llm":
+        if base_id in ("matcha", "openrouter", "groq", "gemini", "custom") and not saved_custom:
+            backup = dict(_OVERRIDES)
+            try:
+                key_env_map = {
+                    "matcha": ("MATCHA_BASE_URL", "MATCHA_API_KEY", "MATCHA_MODEL", "gpt-4o-mini"),
+                    "openrouter": ("OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "openai/gpt-4o-mini"),
+                    "groq": (None, "GROQ_API_KEY", "GROQ_MODEL", "openai/gpt-oss-20b"),
+                    "gemini": (None, "GOOGLE_API_KEY", "GEMINI_MODEL", "gemini-2.5-flash"),
+                    "custom": ("CUSTOM_BASE_URL", "CUSTOM_API_KEY", "CUSTOM_MODEL", "gpt-4o-mini"),
+                }
+                u_env, k_env, m_env, def_m = key_env_map[base_id]
+                ov = {"LLM_PROVIDER": base_id}
+                if u_env and raw_url:
+                    ov[u_env] = raw_url
+                if k_env and raw_key:
+                    ov[k_env] = raw_key
+                if model:
+                    ov[m_env] = model
+                set_runtime_overrides(ov)
+                llm = get_llm(base_id, temperature=0.0)
+                res = llm.invoke("ตอบคำว่า OK คำเดียว")
+                reply = (res.content if isinstance(res.content, str) else str(res.content)).strip()[:80]
+                return {
+                    "ok": True,
+                    "category": "llm",
+                    "provider": base_id,
+                    "model": get_env(m_env, def_m),
+                    "detail": f'ตอบกลับ: "{reply}"',
+                    "ms": int((time.perf_counter() - started) * 1000),
+                }
+            finally:
+                _OVERRIDES.clear()
+                _OVERRIDES.update(backup)
+
+        # Custom / New OpenAI-Compatible LLM Gateway
+        if not raw_url:
+            raise RuntimeError("กรุณาระบุ API Base URL")
+        target_model = model or "gpt-4o-mini"
+        llm = ChatMatcha(
+            api_key=raw_key or "not-needed",
+            model=target_model,
+            base_url=raw_url,
+            temperature=0.0,
+            max_tokens=32,
+            timeout=20,
+        )
+        res = llm.invoke("ตอบคำว่า OK คำเดียว")
+        reply = (res.content if isinstance(res.content, str) else str(res.content)).strip()[:80]
+        return {
+            "ok": True,
+            "category": "llm",
+            "provider": conn_id or "custom-llm",
+            "model": target_model,
+            "detail": f'ตอบกลับ: "{reply}"',
+            "ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    # --- หมวดที่ 2: Embedding Gateway ---
+    if category == "embedding":
+        if base_id in ("huggingface", "matcha", "openrouter", "gemini", "custom") and not saved_custom:
+            backup = dict(_OVERRIDES)
+            try:
+                emb_env_map = {
+                    "huggingface": (None, None, "HF_EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"),
+                    "matcha": ("MATCHA_BASE_URL", "MATCHA_API_KEY", "MATCHA_EMBEDDING_MODEL", "Qwen3-Embedding-4B"),
+                    "openrouter": ("OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "OPENROUTER_EMBEDDING_MODEL", "openai/text-embedding-3-small"),
+                    "gemini": (None, "GOOGLE_API_KEY", "GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001"),
+                    "custom": ("CUSTOM_BASE_URL", "CUSTOM_API_KEY", "CUSTOM_EMBEDDING_MODEL", "bge-m3"),
+                }
+                u_env, k_env, m_env, def_m = emb_env_map[base_id]
+                ov = {"EMBEDDING_PROVIDER": base_id}
+                if u_env and raw_url:
+                    ov[u_env] = raw_url
+                if k_env and raw_key:
+                    ov[k_env] = raw_key
+                if model:
+                    ov[m_env] = model
+                set_runtime_overrides(ov)
+                emb = get_embeddings(base_id)
+                vec = emb.embed_query("ทดสอบระบบคลังความรู้")
+                return {
+                    "ok": True,
+                    "category": "embedding",
+                    "provider": base_id,
+                    "model": get_env(m_env, def_m),
+                    "detail": f"สร้างเวกเตอร์สำเร็จ ({len(vec)} มิติ)",
+                    "ms": int((time.perf_counter() - started) * 1000),
+                }
+            finally:
+                _OVERRIDES.clear()
+                _OVERRIDES.update(backup)
+
+        if not raw_url:
+            raise RuntimeError("กรุณาระบุ Embedding API Base URL")
+        target_model = model or "bge-m3"
+        emb = MatchaEmbeddings(api_key=raw_key or "not-needed", model=target_model, base_url=raw_url, timeout=20)
+        vec = emb.embed_query("ทดสอบระบบคลังความรู้")
+        return {
+            "ok": True,
+            "category": "embedding",
+            "provider": conn_id or "custom-embedding",
+            "model": target_model,
+            "detail": f"สร้างเวกเตอร์สำเร็จ ({len(vec)} มิติ)",
+            "ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    # --- หมวดที่ 3: Web Search & Crawling Provider ---
+    if category == "web_search":
+        url = (raw_url or get_env("TAVILY_BASE_URL", "https://api.tavily.com") or "https://api.tavily.com").rstrip("/")
+        key = raw_key or (get_env("TAVILY_API_KEY", "") if base_id == "tavily" else "")
+        if "tavily.com" in url.lower() or base_id == "tavily":
+            if not key:
+                raise RuntimeError("ยังไม่ได้ตั้งค่า Tavily API Key")
+            resp = requests.post(
+                f"{url}/search",
+                json={"api_key": key, "query": "ประเทศไทย", "max_results": 1},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            cnt = len(data.get("results") or [])
+            return {
+                "ok": True,
+                "category": "web_search",
+                "provider": "tavily",
+                "model": "Tavily Search",
+                "detail": f"ค้นหาเว็บสำเร็จ (พบ {cnt} รายการตัวอย่าง)",
+                "ms": int((time.perf_counter() - started) * 1000),
+            }
+
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        return {
+            "ok": True,
+            "category": "web_search",
+            "provider": conn_id or "search-api",
+            "model": "HTTP GET",
+            "detail": f"เชื่อมต่อสำเร็จ (HTTP {resp.status_code})",
+            "ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    # --- หมวดที่ 4: API Data Provider (เช่น Data.go.th CKAN API หน้า 39-40) ---
+    if category == "data_api":
+        url = (raw_url or get_env("DATAGOTH_BASE_URL", "https://opend.data.go.th/get-ckan/datastore_search") or "").strip()
+        key = raw_key or (get_env("DATAGOTH_API_KEY", "") if base_id == "datagoth" else "")
+        res_id = resource_id or (get_env("DATAGOTH_RESOURCE_ID", "") if base_id == "datagoth" else "")
+        hdr_name = auth_header or ("api-key" if ("data.go.th" in url.lower() or base_id == "datagoth") else "Authorization")
+
+        if not url:
+            raise RuntimeError("กรุณาระบุ Endpoint URL ของ Data API")
+        if ("data.go.th" in url.lower() or base_id == "datagoth") and not key:
+            raise RuntimeError("กรุณาตั้งค่า API Key จาก opend.data.go.th ก่อนทดสอบ (Header: api-key)")
+
+        headers = {"Accept": "application/json"}
+        if key:
+            if hdr_name.lower() == "authorization" and not key.lower().startswith("bearer "):
+                headers["Authorization"] = f"Bearer {key}"
+            else:
+                headers[hdr_name] = key
+
+        query_params = {}
+        if res_id and "resource_id=" not in url:
+            query_params["resource_id"] = res_id
+            query_params["limit"] = 5
+        elif "datastore_search" in url and "resource_id=" not in url and not res_id:
+            # ตัวอย่าง resource_id มาตรฐานจากคู่มือ Data.go.th หน้า 37 เผื่อผู้ใช้ยังไม่ใส่ resource_id
+            query_params["resource_id"] = "2ed9b52e-5cb9-4a81-bc72-865653b3c42d"
+            query_params["limit"] = 1
+
+        resp = requests.get(url, headers=headers, params=query_params or None, timeout=20)
+        if resp.status_code in (401, 403):
+            raise RuntimeError(f"API ปฏิเสธสิทธิ์ (HTTP {resp.status_code}) กรุณาตรวจสอบ API Key ({hdr_name})")
+        resp.raise_for_status()
+
+        detail_msg = f"HTTP {resp.status_code}"
+        try:
+            j = resp.json()
+            if isinstance(j, dict):
+                if "result" in j and isinstance(j["result"], dict) and "records" in j["result"]:
+                    recs = j["result"]["records"]
+                    detail_msg = f"ดึงข้อมูล CKAN สำเร็จ ({len(recs)} แถวตัวอย่าง)"
+                elif "data" in j and isinstance(j["data"], list):
+                    detail_msg = f"ดึงข้อมูลสำเร็จ ({len(j['data'])} รายการ)"
+                elif j.get("success") is False:
+                    raise RuntimeError(f"API ตอบกลับ success=false: {str(j.get('error'))[:120]}")
+        except ValueError:
+            detail_msg = f"เชื่อมต่อสำเร็จ ({len(resp.text)} bytes)"
+
+        return {
+            "ok": True,
+            "category": "data_api",
+            "provider": base_id or "data-api",
+            "model": hdr_name,
+            "detail": detail_msg,
+            "ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    raise ValueError(f"ไม่รู้จักหมวดหมู่การเชื่อมต่อ: {category}")

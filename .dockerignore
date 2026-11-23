@@ -1,12 +1,17 @@
 venv/
 .venv/
-__pycache__/
-*.pyc
-.pytest_cache/
 .git/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 .env
-data/
+.env.*
+*.tar
+*.tar.gz
 probe*.txt
-newsLinks*.txt
-chroma_db/
-.vscode/
+
+# บล็อกข้อมูลทั้งหมดใน data/ ยกเว้นโฟลเดอร์โมเดล OpenThai2.1-OCR-Text
+data/*
+!data/models
+data/models/*
+!data/models/OpenThai2.1-OCR-Text
