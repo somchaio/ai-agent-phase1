@@ -1,23 +1,122 @@
+name: ai-agent-production
+
 services:
   ai-agent:
-    build: .
     image: ai-agent:v1.0.0
-    container_name: simple-ai-agent
-    restart: unless-stopped
+    # หรือดึงตรงจาก Docker Hub: image: <DOCKERHUB_USER>/ai-agent:v1.0.0
+    container_name: ai-agent
+    restart: always
     ports:
-      - "8000:8000"
-    env_file:
-      - .env
+      # ผูกเฉพาะ Loopback เพื่อให้เข้าผ่าน Nginx HTTPS เท่านั้น
+      # (หากไม่ใช้ Nginx และต้องการเปิดเข้าตรงผ่าน http://<SERVER_IP>:8000 ให้แก้เป็น "8000:8000")
+      # - "127.0.0.1:8080:8080"
+      - "8080:8080"
     environment:
-      - APP_DB=/app/data/app.sqlite
-      - CHECKPOINT_DB=/app/data/memory.sqlite
-      - TABLES_DB=/app/data/tables.sqlite
-      - UPLOAD_DIR=/app/data/uploads
-      - KB_CHROMA_DIR=/app/data/chroma_kb
-      - HF_HOME=/app/data/.cache/huggingface
+      - TZ=Asia/Bangkok
+      - HF_HOME=/app/data/.hf_cache
+      - TRUST_PROXY=False
       - OPENTHAI_OCR_THREADS=2
-      - TRUST_PROXY=true
-      # เปลี่ยนเป็น true เมื่ออยู่หลัง HTTPS Reverse Proxy
+
+      # ---- เลือก provider เริ่มต้น (override ได้ด้วย --llm / --embedding) ----
+      # LLM_PROVIDER=groq              # groq | gemini | matcha
+      - LLM_PROVIDER=matcha              # groq | gemini | matcha
+      - EMBEDDING_PROVIDER=huggingface # huggingface | gemini | matcha
+      - TEMPERATURE=0.1
+
+      # สำหรับ OpenRouter.ai
+      - OPENROUTER_API_KEY=<enter-your-api-key-here>
+      - OPENROUTER_MODEL=openai/gpt-4o-mini
+
+      # สำหรับ Custom Gateway (เช่น LiteLLM / vLLM / Ollama / DeepSeek)
+      - CUSTOM_BASE_URL=http://localhost:11434/v1
+      - CUSTOM_API_KEY=not-needed
+      - CUSTOM_MODEL=qwen2.5:14b
+
+      # ---- Groq ----
+      - GROQ_API_KEY=<enter-your-api-key-here>
+      # GROQ_API_KEY=
+      - GROQ_MODEL=openai/gpt-oss-20b
+
+      # ---- Gemini ----
+      - GOOGLE_API_KEY=<enter-your-api-key-here>
+      - GEMINI_MODEL=gemini-2.5-flash
+      - GEMINI_EMBEDDING_MODEL=models/gemini-embedding-001
+
+      # ---- Matcha (NT AI Gateway) ----
+      - MATCHA_API_KEY=<enter-your-api-key-here>
+      - MATCHA_BASE_URL=https://aigateway.ntictsolution.com
+      # MATCHA_BASE_URL=https://aigateway.ntictsolution.com/v1
+      # MATCHA_MODEL= openthai2.0, rnd/openai/gpt-oss-120b, Qwen3.8-27B
+      - MATCHA_MODEL=rnd/openai/gpt-oss-120b
+      - MATCHA_EMBEDDING_MODEL=Qwen3-Embedding-4B
+      - MATCHA_TIMEOUT=30
+      - MATCHA_VERIFY_SSL=true         # ตั้งเป็น false เฉพาะเมื่อ gateway ใช้ใบรับรองภายใน
+
+      # ---- HuggingFace (รันบนเครื่อง ไม่ต้องใช้ key) ----
+      - HF_EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+
+      # ---- Web Search ----
+      - SEARCH_PROVIDER=tavily        # tavily | brave | duckduckgo
+      - TAVILY_API_KEY=<enter-your-api-key-here>
+      - BRAVE_API_KEY=
+      - SEARCH_MAX_RESULTS=5
+      - SEARCH_TIMEOUT=15
+
+      # ---- Memory / Vector DB (เว้นว่าง CHECKPOINT_DB = เก็บใน RAM, เว้นว่าง CHROMA_DIR = ไม่เก็บลงดิสก์) ----
+      - CHECKPOINT_DB=./data/memory.sqlite
+      - CHROMA_DIR=./data/chroma
+      - KNOWLEDGE_FILE=
+      # จำนวนข้อความประวัติสูงสุดที่ส่งให้ Agent แต่ละรอบ (กัน prompt ยาวเกินเมื่อคุยนาน)
+      - HISTORY_MAX_MESSAGES=20
+
+      # ---- API ----
+      # รูปแบบ ชื่อ:key คั่นหลาย client ด้วยคอมมา ชื่อใช้ได้เฉพาะ A-Z a-z 0-9 _ -
+      # key ต้องยาวอย่างน้อย 16 ตัวอักษร สร้างด้วย: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+      - API_KEY=6H4l5RxmmiKPLugZGkz5vAU_PMTB00cpTZVnDqQ2dHQ
+      # จำนวน request สูงสุดต่อนาทีต่อ client (0 = ไม่จำกัด)
+      - RATE_LIMIT_PER_MIN=30
+      # ลบประวัติแชทที่ไม่มีการใช้งานเกินกี่วัน (0 = ไม่ลบ)
+      - SESSION_RETENTION_DAYS=30
+      - LOG_LEVEL=INFO
+
+      - APP_DB=./data/app.sqlite
+      # เปิดให้สมัครสมาชิกเองหรือไม่ (true/false)
+      - ALLOW_REGISTRATION=true
+      # ตั้งเป็น true เมื่อใช้ผ่าน HTTPS
       - COOKIE_SECURE=false
+
+      # ที่เก็บเวกเตอร์ของฐานความรู้ใหม่ (แยกจาก CHROMA_DIR เดิมที่ CLI ใช้)
+      - KB_CHROMA_DIR=./data/chroma_kb
+      - UPLOAD_DIR=./data/uploads
+      - KNOWLEDGE_FILE=
+      - MAX_UPLOAD_MB=50
+      - MAX_OCR_PAGES=200
+      - MAX_PDF_PAGES=500
+      - OCR_LANG=tha+eng
+      # true = เฉพาะ admin อัปโหลดเอกสารได้
+      - KB_UPLOAD_ADMIN_ONLY=false
+
+      - TABLES_DB=./data/tables.sqlite
+      - MAX_NARRATIVE_CHUNKS=100000
+      - MAX_SHEET_ROWS=200000
+
+      # ผลค้นที่ distance เกินค่านี้ถือว่าไม่เกี่ยวข้อง (0 = เหมือนกันทุกตัว, 2 = ปิดการกรอง)
+      - KB_MAX_DISTANCE=0.67
+
+      - OPENTHAI_OCR_DIR=./data/models/OpenThai2.1-OCR-Text
+      - OPENTHAI_OCR_THREADS=2
+      - OPENTHAI_OCR_AUTO_DOWNLOAD=true
+
     volumes:
       - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/web/branding"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s

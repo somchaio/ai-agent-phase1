@@ -52,11 +52,11 @@ RUN if [ -d /app/data/models/OpenThai2.1-OCR-Text ] && [ -n "$(ls -A /app/data/m
 
 USER appuser
 
-EXPOSE 8000
+EXPOSE 8080
 
 # เช็ก /health ก่อน หากไม่มีจะ Fallback ไปเช็ก /web/branding อัตโนมัติ
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8000/health || curl -fsS http://127.0.0.1:8000/web/branding || exit 1
+  CMD curl -fsS http://127.0.0.1:8080/health || curl -fsS http://127.0.0.1:8080/web/branding || exit 1
 
 # ตอนเปิดคอนเทนเนอร์: หาก Volume /app/data ของผู้ใช้ยังไม่มีโมเดล OpenThai จะก๊อปปี้จาก builtin_models ไปวางให้ทันทีแบบ Offline
-CMD ["sh", "-c", "mkdir -p /app/data/models /app/data/uploads /app/data/avatars /app/data/.cache/huggingface && if [ ! -d /app/data/models/OpenThai2.1-OCR-Text ] || [ -z \"$(ls -A /app/data/models/OpenThai2.1-OCR-Text 2>/dev/null)\" ]; then cp -r /app/builtin_models/OpenThai2.1-OCR-Text /app/data/models/; fi && exec uvicorn api:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'"]
+CMD ["sh", "-c", "mkdir -p /app/data/models /app/data/uploads /app/data/avatars /app/data/.cache/huggingface && if [ ! -d /app/data/models/OpenThai2.1-OCR-Text ] || [ -z \"$(ls -A /app/data/models/OpenThai2.1-OCR-Text 2>/dev/null)\" ]; then cp -r /app/builtin_models/OpenThai2.1-OCR-Text /app/data/models/; fi && exec uvicorn api:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips '*'"]
