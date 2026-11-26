@@ -151,13 +151,41 @@ async def _purge_loop(agent, days: float) -> None:
         except Exception:
             log.exception("purge_failed")
 
+class _UnconfiguredAgent:
+    def __init__(self, reason: str):
+        self.reason = reason
+
+    def chat(self, *args, **kwargs):
+        raise RuntimeError(self.reason)
+
+    async def stream_chat(self, *args, **kwargs):
+        yield {
+            "type": "token",
+            "delta": (
+                f"⚠️ **ยังไม่ได้ตั้งค่า API Key ของโมเดลภาษาหลัก**\n\n"
+                f"สาเหตุ: `{self.reason}`\n\n"
+                f"กรุณาไปที่เมนู **⚙️ Settings → 🔌 Connections** เพื่อใส่ API Key แล้วกดบันทึกครับ"
+            ),
+        }
+        yield {"type": "meta", "agent": "system", "route": "direct", "tools": [], "ask_web": False, "sources": []}
+
+    def reset(self, *args, **kwargs) -> None:
+        pass
+
+    def purge_expired(self, *args, **kwargs) -> int:
+        return 0
+
+    def close(self) -> None:
+        pass
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     clients = load_clients()
     if not clients:
-        raise RuntimeError("ไม่พบ API_KEYS (หรือ API_KEY) ใน .env จึงไม่เปิดเซิร์ฟเวอร์ "
-                           "(กันเปิด API โดยไม่มีรหัสป้องกัน)")
+        import secrets
+        clients = {"default": secrets.token_urlsafe(24)}
+        log.warning("api_keys_not_set_generated_ephemeral_key")
+
     app.state.clients = clients
     app.state.limiter = RateLimiter(int(get_env("RATE_LIMIT_PER_MIN", "30")))
     app.state.auth_limiter = RateLimiter(10)  # สมัคร/ล็อกอิน ไม่เกิน 10 ครั้งต่อนาทีต่อ IP
@@ -170,13 +198,18 @@ async def lifespan(app: FastAPI):
     kb = KnowledgeBase()
     app.state.kb = kb
     kb.start()
-    app.state.agent = build_agent(
-        None,
-        None,
-        get_env("KNOWLEDGE_FILE", "knowledge.txt"),
-        retriever=kb,
-        tables=kb.tables,
-    )
+    try:
+        app.state.agent = build_agent(
+            None,
+            None,
+            get_env("KNOWLEDGE_FILE", "knowledge.txt"),
+            retriever=kb,
+            tables=kb.tables,
+        )
+    except Exception as exc:
+        log.warning("agent_startup_unconfigured", extra={"fields": {"reason": str(exc)}})
+        app.state.agent = _UnconfiguredAgent(str(exc))
+
     log.info("starting", extra={"fields": {"clients": sorted(clients)}})
 
     # 3. เริ่ม Background Tasks: ล้าง Session เก่า + ตัวตั้งเวลา Auto-Crawl

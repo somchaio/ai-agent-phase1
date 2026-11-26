@@ -1465,7 +1465,6 @@ def settings_add_connection(
     view = request.app.state.kb.get_settings_view()
     return {**view, **_safe_ext_view()}
 
-
 @router.put("/settings/connections/{conn_id}")
 def settings_update_connection(
     conn_id: str,
@@ -1475,19 +1474,46 @@ def settings_update_connection(
 ) -> dict:
     if not user["is_admin"]:
         raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    kb = request.app.state.kb
     try:
-        view = request.app.state.kb.update_connection(
-            conn_id,
-            body.url,
-            body.api_key,
-            name=body.name,
-            default_model=body.default_model,
-            auth_header=body.auth_header,
-            resource_id=body.resource_id,
-        )
+        import inspect
+        sig = inspect.signature(kb.update_connection)
+        extra_kwargs = {}
+        for k, v in (
+            ("name", body.name),
+            ("default_model", body.default_model),
+            ("auth_header", body.auth_header),
+            ("resource_id", body.resource_id),
+        ):
+            if k in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                extra_kwargs[k] = v
+
+        view = kb.update_connection(conn_id, body.url, body.api_key, **extra_kwargs)
+
+        # รีเฟรช Agent อัตโนมัติทันทีหลังบันทึก API Key สำเร็จ
+        try:
+            from agents.graph import build_agent
+            old_agent = getattr(request.app.state, "agent", None)
+            request.app.state.agent = build_agent(
+                None,
+                None,
+                get_env("KNOWLEDGE_FILE", "knowledge.txt"),
+                retriever=kb,
+                tables=kb.tables,
+            )
+            if old_agent is not None:
+                old_agent.close()
+        except Exception as agent_exc:
+            log.warning("agent_reload_after_conn_save_skipped", extra={"fields": {"err": str(agent_exc)}})
+
         return {**view, **_safe_ext_view()}
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        log.exception("settings_update_connection_failed")
+        raise HTTPException(status_code=500, detail=f"บันทึกการเชื่อมต่อไม่สำเร็จ: {type(e).__name__}: {e}")
 
 @router.delete("/settings/connections/{conn_id}")
 def settings_delete_connection(

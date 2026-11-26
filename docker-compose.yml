@@ -2,7 +2,7 @@ name: ai-agent-production
 
 services:
   ai-agent:
-    image: ai-agent:v1.0.0
+    image: somchaio/ai-agent:v1.0.0
     # หรือดึงตรงจาก Docker Hub: image: <DOCKERHUB_USER>/ai-agent:v1.0.0
     container_name: ai-agent
     restart: always
@@ -108,7 +108,9 @@ services:
       - OPENTHAI_OCR_AUTO_DOWNLOAD=true
 
     volumes:
-      - ./data:/app/data
+    # ใช้ Named Volume เพื่อหลีกเลี่ยงปัญหา SQLite Locking บนไดรฟ์ C:\ (NTFS)
+      - ai_agent_data:/app/data
+      - hf_model_cache:/root/.cache/huggingface
     logging:
       driver: "json-file"
       options:
@@ -120,3 +122,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
+volumes:
+  ai_agent_data:
+  hf_model_cache:
