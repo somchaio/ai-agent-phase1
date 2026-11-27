@@ -20,3 +20,6 @@ probe*.txt
 # Docker Export Tarballs
 *.tar
 *.tar.gz
+
+# Stuff file & code
+stuff/
