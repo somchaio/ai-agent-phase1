@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_name      TEXT DEFAULT '',
     password_hash  TEXT NOT NULL,
     is_admin       INTEGER NOT NULL DEFAULT 0,
+    role           TEXT NOT NULL DEFAULT 'user',
     email          TEXT DEFAULT '',
     is_approved    INTEGER NOT NULL DEFAULT 1,
     approval_token TEXT,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS messages (
     stopped       INTEGER NOT NULL DEFAULT 0,
     rating        INTEGER NOT NULL DEFAULT 0,
     feedback_note TEXT DEFAULT '',
+    qa_status     TEXT NOT NULL DEFAULT 'pending',
     created_at    REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id);
@@ -102,6 +104,20 @@ EXTENDED_META_DEFAULTS: dict[str, Any] = {
     "smtp_from": "",
     "admin_notify_email": "",          # อีเมลหลักของ Admin สำหรับรับแจ้งเตือนผู้สมัครใหม่
 }
+
+
+VALID_USER_ROLES = ("admin", "editor", "user")
+
+
+def normalize_user_role(role: str | None = None, is_admin: bool | int | None = None) -> str:
+    """แปลงค่าบทบาทผู้ใช้ให้เป็นมาตรฐาน ('admin' | 'editor' | 'user') โดยสอดคล้องกับ is_admin เสมอ"""
+    if role is not None:
+        r = str(role).strip().lower()
+        if r in VALID_USER_ROLES:
+            return r
+    if is_admin:
+        return "admin"
+    return "user"
 
 
 def db_path() -> str:
@@ -178,6 +194,8 @@ def _ensure_migrations(c: sqlite3.Connection) -> None:
             c.execute("ALTER TABLE messages ADD COLUMN rating INTEGER NOT NULL DEFAULT 0")
         if "feedback_note" not in msg_cols:
             c.execute("ALTER TABLE messages ADD COLUMN feedback_note TEXT DEFAULT ''")
+        if "qa_status" not in msg_cols:
+            c.execute("ALTER TABLE messages ADD COLUMN qa_status TEXT NOT NULL DEFAULT 'pending'")
 
     doc_cols = {r[1] for r in c.execute("PRAGMA table_info(documents)")}
     if doc_cols:
@@ -208,6 +226,12 @@ def _ensure_migrations(c: sqlite3.Connection) -> None:
             c.execute("ALTER TABLE users ADD COLUMN is_approved INTEGER NOT NULL DEFAULT 1")
         if "approval_token" not in user_cols:
             c.execute("ALTER TABLE users ADD COLUMN approval_token TEXT")
+        if "role" not in user_cols:
+            c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            c.execute("UPDATE users SET role = 'admin' WHERE is_admin = 1")
+        else:
+            # รักษาความสอดคล้องของข้อมูลเดิมหาก is_admin = 1 แต่ role ยังเป็นค่าเริ่มต้น 'user'
+            c.execute("UPDATE users SET role = 'admin' WHERE is_admin = 1 AND role = 'user'")
         try:
             c.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique "
@@ -377,7 +401,7 @@ def get_admin_notification_emails(conn: sqlite3.Connection | None = None) -> lis
                     emails.append(clean)
 
         _add(ext.get("admin_notify_email"))
-        for r in c.execute("SELECT email FROM users WHERE is_admin = 1 AND email IS NOT NULL AND TRIM(email) != ''").fetchall():
+        for r in c.execute("SELECT email FROM users WHERE (is_admin = 1 OR role = 'admin') AND email IS NOT NULL AND TRIM(email) != ''").fetchall():
             _add(r["email"] if isinstance(r, sqlite3.Row) else r[0])
 
         # หากยังไม่มีอีเมลของ Admin คนใดตั้งไว้ ให้ส่งเข้าอีเมลผู้ส่งระบบ (From / SMTP User) แทน

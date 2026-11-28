@@ -98,10 +98,24 @@ def test_agent_error_does_not_leak_details(client):
     assert r.status_code == 502
     assert "รายละเอียดภายใน" not in r.text
 
-
-def test_refuses_to_start_without_keys(monkeypatch):
+def test_starts_with_ephemeral_key_when_env_missing(monkeypatch, tmp_path):
+    """กรณีรัน Docker แบบไม่ได้ตั้ง API_KEYS: ระบบต้องสุ่มคีย์ชั่วคราวให้เปิดเว็บได้ แต่บล็อก /chat ที่ไม่ส่งคีย์ (401)"""
+    fake = FakeAgent()
+    monkeypatch.setattr(api, "build_agent", lambda *a, **k: fake)
+    monkeypatch.setenv("APP_DB", str(tmp_path / "app.sqlite"))
+    monkeypatch.setenv("KNOWLEDGE_FILE", str(tmp_path / "none.txt"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("KB_CHROMA_DIR", str(tmp_path / "chroma_kb"))
+    monkeypatch.setenv("TABLES_DB", str(tmp_path / "tables.sqlite"))
     monkeypatch.delenv("API_KEYS", raising=False)
     monkeypatch.delenv("API_KEY", raising=False)
-    with pytest.raises(RuntimeError):
-        with TestClient(api.app):
-            pass
+
+    with TestClient(api.app) as c:
+        assert c.get("/health").status_code == 200
+        # ต้องยังคงไม่อนุญาตให้ยิง /chat แบบไม่มีคีย์หรือคีย์มั่ว
+        assert c.post("/chat", json={"session_id": "u1", "message": "hi"}).status_code == 401
+        assert c.post(
+            "/chat",
+            headers={"X-API-Key": "guessed-wrong-key"},
+            json={"session_id": "u1", "message": "hi"},
+        ).status_code == 401

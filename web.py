@@ -26,6 +26,7 @@ from db import (
     get_admin_notification_emails,
     get_extended_settings,
     index_chunks_to_fts,
+    normalize_user_role,
     save_extended_settings,
     send_system_email,
 )
@@ -201,6 +202,7 @@ def current_user(request: Request) -> dict:
             row = c.execute(
                 "SELECT u.id, u.username, COALESCE(u.first_name, '') AS first_name, "
                 "COALESCE(u.last_name, '') AS last_name, u.is_admin, "
+                "COALESCE(u.role, 'user') AS role, "
                 "COALESCE(u.is_approved, 1) AS is_approved "
                 "FROM login_sessions s "
                 "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
@@ -210,8 +212,40 @@ def current_user(request: Request) -> dict:
                     c.execute("UPDATE users SET last_active = ? WHERE id = ?", (now, row["id"]))
                 except sqlite3.Error:
                     pass
-                return dict(row)
+                u_dict = dict(row)
+                eff_role = normalize_user_role(
+                    "admin" if u_dict["is_admin"] else u_dict.get("role"),
+                    u_dict["is_admin"],
+                )
+                u_dict["role"] = eff_role
+                u_dict["is_admin"] = int(eff_role == "admin")
+                u_dict["is_editor"] = eff_role == "editor"
+                u_dict["can_web_search"] = eff_role in ("admin", "editor")
+                return u_dict
     raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
+
+
+def _user_role(user: dict) -> str:
+    return normalize_user_role(user.get("role"), user.get("is_admin"))
+
+
+def is_kb_editor_or_admin(user: dict) -> bool:
+    return _user_role(user) in ("admin", "editor")
+
+
+def require_admin(user: dict) -> None:
+    """อนุญาตเฉพาะ Admin เท่านั้น"""
+    if _user_role(user) != "admin":
+        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบ (Admin) เท่านั้น")
+
+
+def require_kb_editor_or_admin(user: dict) -> None:
+    """อนุญาตเฉพาะ Admin หรือ Knowledge Editor เท่านั้น"""
+    if _user_role(user) not in ("admin", "editor"):
+        raise HTTPException(
+            status_code=403,
+            detail="เฉพาะผู้ดูแลระบบ (Admin) หรือผู้ดูแลคลังความรู้ (Knowledge Editor) เท่านั้น",
+        )
 
 
 def _format_full_name(first_name: str | None, last_name: str | None) -> str:
@@ -220,15 +254,22 @@ def _format_full_name(first_name: str | None, last_name: str | None) -> str:
 
 def _public(row) -> dict:
     ext = get_extended_settings()
-    fname = row["first_name"] if "first_name" in row.keys() else ""
-    lname = row["last_name"] if "last_name" in row.keys() else ""
+    row_keys = set(row.keys()) if hasattr(row, "keys") else set()
+    fname = row["first_name"] if "first_name" in row_keys else ""
+    lname = row["last_name"] if "last_name" in row_keys else ""
+    is_adm_val = bool(row["is_admin"]) if "is_admin" in row_keys else False
+    raw_role = row["role"] if "role" in row_keys else ("admin" if is_adm_val else "user")
+    role_val = normalize_user_role("admin" if is_adm_val else raw_role, is_adm_val)
     return {
         "id": row["id"],
         "username": row["username"],
         "first_name": fname or "",
         "last_name": lname or "",
         "full_name": _format_full_name(fname, lname),
-        "is_admin": bool(row["is_admin"]),
+        "role": role_val,
+        "is_admin": role_val == "admin",
+        "is_editor": role_val == "editor",
+        "can_web_search": role_val in ("admin", "editor"),
         "allow_registration": ext["allow_registration"],
         "kb_admin_only": ext["kb_admin_only"],
         "require_admin_approval": ext["require_admin_approval"],
@@ -349,10 +390,11 @@ def register(body: RegisterRequest, request: Request, response: Response) -> dic
         pw_hash = hash_password(body.password)
 
         try:
+            init_role = "admin" if is_first_admin else "user"
             cur = c.execute(
                 "INSERT INTO users (username, first_name, last_name, email, password_hash, "
-                "is_admin, is_approved, approval_token, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "is_admin, role, is_approved, approval_token, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     body.username.strip(),
                     clean_first,
@@ -360,6 +402,7 @@ def register(body: RegisterRequest, request: Request, response: Response) -> dic
                     clean_email,
                     pw_hash,
                     int(is_first_admin),
+                    init_role,
                     is_approved,
                     approval_token,
                     time.time(),
@@ -367,7 +410,8 @@ def register(body: RegisterRequest, request: Request, response: Response) -> dic
             )
             row = c.execute(
                 "SELECT id, username, COALESCE(first_name, '') AS first_name, "
-                "COALESCE(last_name, '') AS last_name, email, is_admin, is_approved "
+                "COALESCE(last_name, '') AS last_name, email, is_admin, "
+                "COALESCE(role, 'user') AS role, is_approved "
                 "FROM users WHERE id = ?",
                 (cur.lastrowid,),
             ).fetchone()
@@ -437,6 +481,7 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict:
         row = c.execute(
             "SELECT id, username, COALESCE(first_name, '') AS first_name, "
             "COALESCE(last_name, '') AS last_name, is_admin, "
+            "COALESCE(role, 'user') AS role, "
             "COALESCE(is_approved, 1) AS is_approved, password_hash "
             "FROM users WHERE username = ?",
             (body.username,),
@@ -518,13 +563,17 @@ def me(user: dict = Depends(current_user)) -> dict:
     ext = get_extended_settings()
     fname = user.get("first_name") or ""
     lname = user.get("last_name") or ""
+    role_val = _user_role(user)
     return {
         "id": user["id"],
         "username": user["username"],
         "first_name": fname,
         "last_name": lname,
         "full_name": _format_full_name(fname, lname),
-        "is_admin": bool(user["is_admin"]),
+        "role": role_val,
+        "is_admin": role_val == "admin",
+        "is_editor": role_val == "editor",
+        "can_web_search": role_val in ("admin", "editor"),
         "allow_registration": ext["allow_registration"],
         "kb_admin_only": ext["kb_admin_only"],
         "require_admin_approval": ext["require_admin_approval"],
@@ -605,7 +654,7 @@ def chat_messages(chat_id: str, user: dict = Depends(current_user)) -> list[dict
                 "agent": agent_val,
                 "route": _agent_to_route(agent_val, tools_list) if r["role"] == "assistant" else "",
                 "tools": tools_list,
-                "ask_web": bool(r["ask_web"]),
+                "ask_web": bool(r["ask_web"]) and is_kb_editor_or_admin(user),
                 "sources": sources_list,
                 "stopped": bool(r["stopped"]),
                 "id": r["id"],
@@ -633,12 +682,22 @@ def send(body: SendRequest, request: Request, user: dict = Depends(current_user)
         with db() as c:
             title = _own_chat(c, chat_id, user["id"])["title"]
 
+    can_web_search = is_kb_editor_or_admin(user)
+    eff_allow_web = bool(body.allow_web and can_web_search)
     started = time.perf_counter()
     try:
         try:
-            res = agent.chat(body.message, _thread(chat_id), allow_web=body.allow_web)
+            res = agent.chat(
+                body.message,
+                _thread(chat_id),
+                allow_web=eff_allow_web,
+                can_web_search=can_web_search,
+            )
         except TypeError:
-            res = agent.chat(body.message, _thread(chat_id))
+            try:
+                res = agent.chat(body.message, _thread(chat_id), allow_web=eff_allow_web)
+            except TypeError:
+                res = agent.chat(body.message, _thread(chat_id))
     except Exception as e:
         log.exception("web_chat_error", extra={"fields": {"user": user["id"]}})
         if is_new:
@@ -663,7 +722,8 @@ def send(body: SendRequest, request: Request, user: dict = Depends(current_user)
             c.execute("INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
                       (chat_id, body.message, now))
             c.execute("UPDATE messages SET ask_web = 0 WHERE chat_id = ? AND ask_web = 1", (chat_id,))
-            c.execute(
+            ask_web_final = bool(res.ask_web and can_web_search)
+            cur_msg = c.execute(
                 "INSERT INTO messages (chat_id, role, content, agent, tools, ask_web, sources, stopped, created_at) "
                 "VALUES (?, 'assistant', ?, ?, ?, ?, ?, 0, ?)",
                 (
@@ -671,7 +731,7 @@ def send(body: SendRequest, request: Request, user: dict = Depends(current_user)
                     res.answer,
                     res.agent,
                     json.dumps(res.tools_used, ensure_ascii=False),
-                    int(res.ask_web),
+                    int(ask_web_final),
                     json.dumps(sources_list, ensure_ascii=False),
                     now,
                 ),
@@ -685,12 +745,13 @@ def send(body: SendRequest, request: Request, user: dict = Depends(current_user)
         "ms": int((time.perf_counter() - started) * 1000)}})
     return {
         "chat_id": chat_id,
+        "message_id": cur_msg.lastrowid,
         "title": title,
         "answer": res.answer,
         "agent": res.agent,
         "route": route_val,
         "tools": res.tools_used,
-        "ask_web": res.ask_web,
+        "ask_web": ask_web_final,
         "sources": sources_list,
     }
 
@@ -769,13 +830,25 @@ async def send_stream(body: SendRequest, request: Request, user: dict = Depends(
         sources: list[dict] = []
         started = time.perf_counter()
 
+        can_web_search = is_kb_editor_or_admin(user)
+        eff_allow_web = bool(body.allow_web and can_web_search)
         try:
             yield _sse_pack("status", {"chat_id": chat_id, "message": "🧭 กำลังวิเคราะห์คำถาม..."})
 
             if hasattr(agent, "stream_chat"):
-                async for evt in agent.stream_chat(
-                    body.message, _thread(chat_id), allow_web=body.allow_web, cancel_event=cancel_ev
-                ):
+                try:
+                    stream_iter = agent.stream_chat(
+                        body.message,
+                        _thread(chat_id),
+                        allow_web=eff_allow_web,
+                        cancel_event=cancel_ev,
+                        can_web_search=can_web_search,
+                    )
+                except TypeError:
+                    stream_iter = agent.stream_chat(
+                        body.message, _thread(chat_id), allow_web=eff_allow_web, cancel_event=cancel_ev
+                    )
+                async for evt in stream_iter:
                     if await request.is_disconnected():
                         cancel_ev.set()
                         _persist_assistant(accumulated, agent_name, tools_used, False, sources, True)
@@ -793,7 +866,7 @@ async def send_stream(body: SendRequest, request: Request, user: dict = Depends(
                         agent_name = evt.get("agent", "")
                         route_val = evt.get("route", "direct")
                         tools_used = evt.get("tools", [])
-                        ask_web = bool(evt.get("ask_web", False))
+                        ask_web = bool(evt.get("ask_web", False) and can_web_search)
                         sources = evt.get("sources", [])
                         if not accumulated and evt.get("answer"):
                             accumulated = evt["answer"]
@@ -807,11 +880,20 @@ async def send_stream(body: SendRequest, request: Request, user: dict = Depends(
                         yield _sse_pack("error", {"detail": detail})
                         return
             else:
-                res = await asyncio.to_thread(agent.chat, body.message, _thread(chat_id))
+                try:
+                    res = await asyncio.to_thread(
+                        agent.chat,
+                        body.message,
+                        _thread(chat_id),
+                        eff_allow_web,
+                        can_web_search,
+                    )
+                except TypeError:
+                    res = await asyncio.to_thread(agent.chat, body.message, _thread(chat_id))
                 accumulated = res.answer
                 agent_name = res.agent
                 tools_used = res.tools_used
-                ask_web = res.ask_web
+                ask_web = bool(res.ask_web and can_web_search)
                 sources = getattr(res, "sources", []) or []
                 route_val = getattr(res, "route", "") or _agent_to_route(agent_name, tools_used)
                 yield _sse_pack("token", {"delta": accumulated})
@@ -882,6 +964,10 @@ class MessageFeedbackRequest(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class QaStatusUpdateRequest(BaseModel):
+    qa_status: str = Field(pattern="^(pending|resolved)$")
+
+
 @router.post("/messages/{message_id}/feedback")
 def save_message_feedback(
     message_id: int,
@@ -890,33 +976,89 @@ def save_message_feedback(
 ) -> dict:
     """บันทึกผลประเมินคุณภาพคำตอบ (👍/👎 และหมายเหตุ) ของผู้ใช้"""
     ensure_phase2_columns()
+    can_manage = int(is_kb_editor_or_admin(user))
     with db() as c:
         row = c.execute(
             "SELECT m.id FROM messages m JOIN chats ch ON ch.id = m.chat_id "
             "WHERE m.id = ? AND m.role = 'assistant' AND (ch.user_id = ? OR ? = 1)",
-            (message_id, user["id"], int(bool(user["is_admin"]))),
+            (message_id, user["id"], can_manage),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="ไม่พบข้อความนี้")
+        next_status = "pending" if body.rating == -1 else "resolved"
         c.execute(
-            "UPDATE messages SET rating = ?, feedback_note = ? WHERE id = ?",
-            (body.rating, body.note.strip(), message_id),
+            "UPDATE messages SET rating = ?, feedback_note = ?, qa_status = ? WHERE id = ?",
+            (body.rating, body.note.strip(), next_status, message_id),
         )
-    return {"ok": True, "message_id": message_id, "rating": body.rating, "note": body.note.strip()}
+    return {
+        "ok": True,
+        "message_id": message_id,
+        "rating": body.rating,
+        "note": body.note.strip(),
+        "qa_status": next_status,
+    }
+
+
+@router.patch("/qa-feedback/{message_id}/status")
+def update_qa_feedback_status(
+    message_id: int,
+    body: QaStatusUpdateRequest,
+    user: dict = Depends(current_user),
+) -> dict:
+    """อัปเดตสถานะการจัดการรายการใน QA Log ([รอตรวจสอบ] <-> [อัปเดตเข้าคลังความรู้แล้ว ✓])"""
+    require_kb_editor_or_admin(user)
+    ensure_phase2_columns()
+    with db() as c:
+        cur = c.execute(
+            "UPDATE messages SET qa_status = ? WHERE id = ? AND role = 'assistant'",
+            (body.qa_status, message_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="ไม่พบรายการประเมินนี้")
+    return {"ok": True, "message_id": message_id, "qa_status": body.qa_status}
 
 
 @router.get("/qa-feedback")
-def admin_list_qa_feedback(user: dict = Depends(current_user)) -> dict:
-    """สรุปสถิติความแม่นยำคำตอบและรายการคำถามที่ได้รับแจ้งว่าต้องปรับปรุง (สำหรับ Admin)"""
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+def admin_list_qa_feedback(
+    rating_filter: str = "all",
+    status_filter: str = "all",
+    user: dict = Depends(current_user),
+) -> dict:
+    """สรุปสถิติความแม่นยำคำตอบและรายการประเมินพร้อมตัวกรอง (สำหรับ Admin และ Knowledge Editor)"""
+    require_kb_editor_or_admin(user)
     ensure_phase2_columns()
+
+    rf = (rating_filter or "all").strip().lower()
+    sf = (status_filter or "all").strip().lower()
+
+    where_clauses = ["m.role = 'assistant'", "m.rating != 0"]
+    params: list = []
+    if rf in ("bad", "down", "-1"):
+        where_clauses.append("m.rating = -1")
+    elif rf in ("good", "up", "1"):
+        where_clauses.append("m.rating = 1")
+
+    if sf in ("pending", "resolved"):
+        where_clauses.append("COALESCE(m.qa_status, 'pending') = ?")
+        params.append(sf)
+
+    where_sql = " AND ".join(where_clauses)
+
     with db() as c:
         up_cnt = c.execute("SELECT COUNT(*) FROM messages WHERE role='assistant' AND rating = 1").fetchone()[0]
         down_cnt = c.execute("SELECT COUNT(*) FROM messages WHERE role='assistant' AND rating = -1").fetchone()[0]
+        pending_down_cnt = c.execute(
+            "SELECT COUNT(*) FROM messages WHERE role='assistant' AND rating = -1 "
+            "AND COALESCE(qa_status, 'pending') = 'pending'"
+        ).fetchone()[0]
+        resolved_down_cnt = c.execute(
+            "SELECT COUNT(*) FROM messages WHERE role='assistant' AND rating = -1 "
+            "AND COALESCE(qa_status, 'pending') = 'resolved'"
+        ).fetchone()[0]
         rows = c.execute(
-            """
-            SELECT m.id, m.chat_id, m.content AS answer, m.agent, m.rating, m.feedback_note, m.created_at,
+            f"""
+            SELECT m.id, m.chat_id, m.content AS answer, m.agent, m.rating, m.feedback_note,
+                   COALESCE(m.qa_status, 'pending') AS qa_status, m.created_at,
                    u.username,
                    (SELECT prev.content FROM messages prev
                     WHERE prev.chat_id = m.chat_id AND prev.id < m.id AND prev.role = 'user'
@@ -924,14 +1066,18 @@ def admin_list_qa_feedback(user: dict = Depends(current_user)) -> dict:
             FROM messages m
             JOIN chats ch ON ch.id = m.chat_id
             JOIN users u ON u.id = ch.user_id
-            WHERE m.role = 'assistant' AND m.rating != 0
-            ORDER BY m.rating ASC, m.id DESC
-            LIMIT 50
-            """
+            WHERE {where_sql}
+            ORDER BY CASE WHEN m.rating = -1 AND COALESCE(m.qa_status, 'pending') = 'pending' THEN 0 ELSE 1 END ASC,
+                     m.rating ASC, m.id DESC
+            LIMIT 100
+            """,
+            params,
         ).fetchall()
     return {
         "good_count": up_cnt,
         "bad_count": down_cnt,
+        "pending_bad_count": pending_down_cnt,
+        "resolved_bad_count": resolved_down_cnt,
         "items": [dict(r) for r in rows],
     }
 
@@ -951,12 +1097,14 @@ def knowledge_list(request: Request, user: dict = Depends(current_user)) -> dict
     kb = request.app.state.kb
     ext = get_extended_settings()
     kb_admin_only = bool(ext["kb_admin_only"])
-    is_admin = bool(user["is_admin"])
+    role_val = _user_role(user)
+    is_admin = role_val == "admin"
+    can_manage_kb = role_val in ("admin", "editor")
 
     raw_docs = kb.list_documents()
     docs = []
     for d in raw_docs:
-        if is_admin:
+        if can_manage_kb:
             d["can_delete"] = True
             d.pop("owner_id", None)
             docs.append(d)
@@ -973,7 +1121,7 @@ def knowledge_list(request: Request, user: dict = Depends(current_user)) -> dict
                 }
             )
 
-    crawl_info = kb.get_crawl_state() if is_admin else None
+    crawl_info = kb.get_crawl_state() if can_manage_kb else None
     if isinstance(crawl_info, dict):
         crawl_info = {
             **crawl_info,
@@ -989,9 +1137,11 @@ def knowledge_list(request: Request, user: dict = Depends(current_user)) -> dict
         "extensions": allowed_list,
         "allowed_exts": allowed_list,
         "max_mb": round(_max_upload_bytes() / 1048576, 3),
+        "role": role_val,
         "is_admin": is_admin,
+        "can_manage_kb": can_manage_kb,
         "kb_admin_only": kb_admin_only,
-        "can_upload": is_admin or not kb_admin_only,
+        "can_upload": can_manage_kb or not kb_admin_only,
         "crawl": crawl_info,
     }
 
@@ -1004,14 +1154,41 @@ class CrawlTriggerRequest(BaseModel):
     base_url: str = Field(default="https://www.phuket-vichit.go.th", max_length=200)
 
 
+class AutoCrawlScheduleRequest(BaseModel):
+    auto_crawl_enabled: bool = False
+    auto_crawl_interval_hours: int = Field(default=24, ge=1, le=720)
+
+
+@router.put("/knowledge/autocrawl-schedule")
+def knowledge_update_autocrawl_schedule(
+    body: AutoCrawlScheduleRequest,
+    user: dict = Depends(current_user),
+) -> dict:
+    """บันทึกตารางเวลา Auto-Crawl (อนุญาตทั้ง Admin และ Knowledge Editor)"""
+    require_kb_editor_or_admin(user)
+    next_run = int(time.time()) + int(body.auto_crawl_interval_hours) * 3600 if body.auto_crawl_enabled else None
+    updated = save_extended_settings(
+        {
+            "auto_crawl_enabled": bool(body.auto_crawl_enabled),
+            "auto_crawl_interval_hours": int(body.auto_crawl_interval_hours),
+            "auto_crawl_next_run": next_run,
+        }
+    )
+    return {
+        "auto_crawl_enabled": updated["auto_crawl_enabled"],
+        "auto_crawl_interval_hours": updated["auto_crawl_interval_hours"],
+        "auto_crawl_last_run": updated["auto_crawl_last_run"],
+        "auto_crawl_next_run": updated["auto_crawl_next_run"],
+    }
+
+
 @router.put("/knowledge/domains")
 def knowledge_set_domains(
     body: CrawlDomainsRequest,
     request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_kb_editor_or_admin(user)
     domains = request.app.state.kb.set_crawl_domains(body.domains)
     return {"domains": domains}
 
@@ -1022,8 +1199,7 @@ def knowledge_crawl(
     request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบสั่งดึงข้อมูลจากเว็บได้")
+    require_kb_editor_or_admin(user)
     kb = request.app.state.kb
     state = kb.get_crawl_state()
     if (state.get("status") or {}).get("state") == "running":
@@ -1047,8 +1223,11 @@ def knowledge_crawl(
 
 def _handle_kb_upload(request: Request, file: UploadFile, user: dict) -> dict:
     ext_cfg = get_extended_settings()
-    if ext_cfg["kb_admin_only"] and not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบอัปโหลดเอกสารเข้าคลังความรู้กลางได้")
+    if ext_cfg["kb_admin_only"] and not is_kb_editor_or_admin(user):
+        raise HTTPException(
+            status_code=403,
+            detail="เฉพาะผู้ดูแลระบบ (Admin) หรือผู้ดูแลคลังความรู้ (Knowledge Editor) อัปโหลดเอกสารได้",
+        )
     wait = request.app.state.limiter.check(f"upload:{user['id']}")
     if wait:
         raise HTTPException(status_code=429, detail="อัปโหลดถี่เกินกำหนด กรุณารอสักครู่",
@@ -1106,9 +1285,13 @@ def knowledge_delete(doc_id: str, request: Request, user: dict = Depends(current
     doc = kb.get_document(doc_id) if re.fullmatch(CHAT_ID_PATTERN, doc_id) else None
     if not doc:
         raise HTTPException(status_code=404, detail="ไม่พบเอกสารนี้")
-    if ext_cfg["kb_admin_only"] and not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบลบเอกสารในคลังความรู้กลางได้")
-    if doc["owner_id"] != user["id"] and not user["is_admin"]:
+    can_manage = is_kb_editor_or_admin(user)
+    if ext_cfg["kb_admin_only"] and not can_manage:
+        raise HTTPException(
+            status_code=403,
+            detail="เฉพาะผู้ดูแลระบบ (Admin) หรือผู้ดูแลคลังความรู้ (Knowledge Editor) ลบเอกสารได้",
+        )
+    if doc["owner_id"] != user["id"] and not can_manage:
         raise HTTPException(status_code=403, detail="ลบได้เฉพาะเอกสารที่คุณอัปโหลด")
     if doc["status"] == "processing":
         raise HTTPException(status_code=409, detail="เอกสารกำลังประมวลผล กรุณารอให้เสร็จก่อน")
@@ -1123,9 +1306,8 @@ def knowledge_open_original_file(
     download: bool = False,
     user: dict = Depends(current_user),
 ):
-    """เปิดดูหรือดาวน์โหลดไฟล์ต้นฉบับที่เก็บไว้ในคลังความรู้ (เฉพาะ Admin)"""
-    if not user.get("is_admin"):
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่เปิดหรือดาวน์โหลดไฟล์ต้นฉบับได้")
+    """เปิดดูหรือดาวน์โหลดไฟล์ต้นฉบับที่เก็บไว้ในคลังความรู้ (Admin และ Knowledge Editor)"""
+    require_kb_editor_or_admin(user)
     import mimetypes
     from urllib.parse import quote
 
@@ -1169,13 +1351,124 @@ def knowledge_inspect_document(
     user: dict = Depends(current_user),
 ) -> dict:
     """ดูข้อความที่สกัดได้จาก OCR รายชิ้น (Chunks) พร้อมผลตรวจสุขภาพข้อมูล"""
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้นที่ตรวจสอบข้อมูลเชิงลึกได้")
+    require_kb_editor_or_admin(user)
     kb = request.app.state.kb
     info = kb.inspect_document_chunks(doc_id) if re.fullmatch(CHAT_ID_PATTERN, doc_id) else None
     if not info:
         raise HTTPException(status_code=404, detail="ไม่พบเอกสารนี้")
     return info
+
+
+class CuratedWebToKbRequest(BaseModel):
+    title: str = Field(default="", max_length=160)
+    question: str = Field(default="", max_length=1000)
+    content: str = Field(min_length=5, max_length=30000)
+    source_url: str = Field(min_length=2, max_length=500)
+    retrieved_date: str = Field(min_length=4, max_length=40)
+
+
+@router.post("/knowledge/from-curated-text")
+def knowledge_add_from_curated_text(
+    body: CuratedWebToKbRequest,
+    request: Request,
+    user: dict = Depends(current_user),
+) -> dict:
+    """บันทึกข้อมูลที่คัดกรองจากการค้นเว็บเข้าสู่คลังความรู้ พร้อมประทับแหล่งที่มาและวันที่ได้มา"""
+    require_kb_editor_or_admin(user)
+    import io
+
+    wait = request.app.state.limiter.check(f"upload:{user['id']}")
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="บันทึกข้อมูลถี่เกินกำหนด กรุณารอสักครู่",
+            headers={"Retry-After": str(wait)},
+        )
+
+    clean_src = body.source_url.strip()
+    clean_date = body.retrieved_date.strip()
+    clean_body = body.content.strip()
+    clean_q = body.question.strip()
+    if not clean_src:
+        raise HTTPException(status_code=422, detail="กรุณาระบุแหล่งที่มาหรือ URL อ้างอิง")
+    if not clean_date:
+        raise HTTPException(status_code=422, detail="กรุณาระบุวันที่ได้มาของข้อมูล")
+    if not clean_body:
+        raise HTTPException(status_code=422, detail="เนื้อหาที่จะบันทึกเข้าคลังความรู้ต้องไม่ว่างเปล่า")
+
+    kb = request.app.state.kb
+    if kb.count() >= int(get_env("MAX_DOCS", "200") or 200):
+        raise HTTPException(status_code=409, detail="จำนวนเอกสารในคลังเต็ม กรุณาลบเอกสารที่ไม่ใช้ก่อน")
+
+    curator_name = _format_full_name(user.get("first_name"), user.get("last_name")) or user["username"]
+    raw_title = (body.title or clean_q or "ข้อมูลคัดกรองจากเว็บ").strip()
+    safe_stem = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", raw_title).strip()[:70] or "curated_web_knowledge"
+    filename = clean_filename(f"{safe_stem}.md")
+    if not filename.lower().endswith((".md", ".txt")):
+        filename = f"{filename}.md"
+
+    header_stamp = f"[แหล่งที่มาอ้างอิง: {clean_src} | วันที่ได้มา: {clean_date} | ผู้คัดกรอง: {curator_name}]"
+    doc_lines = [header_stamp, ""]
+    if clean_q:
+        doc_lines.append(f"# หัวข้อ / คำถาม: {clean_q}")
+        doc_lines.append("")
+    doc_lines.append(clean_body)
+    doc_lines.append("")
+    doc_lines.append(f"แหล่งที่มาอ้างอิง: {clean_src}")
+    doc_lines.append(f"วันที่ได้มาของข้อมูล: {clean_date}")
+    full_text = "\n".join(doc_lines).strip() + "\n"
+
+    bio = io.BytesIO(full_text.encode("utf-8"))
+    ext = os.path.splitext(filename)[1].lower() or ".md"
+    try:
+        path, size, digest = kb.save_upload(bio, ext, _max_upload_bytes())
+    except UploadTooLarge:
+        raise HTTPException(status_code=413, detail="เนื้อหามีขนาดใหญ่เกินกำหนด")
+
+    dup = kb.find_duplicate(digest)
+    if dup:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise HTTPException(status_code=409, detail=f'มีข้อมูลเนื้อหาเดียวกันอยู่ในคลังความรู้แล้ว ("{dup}")')
+
+    doc_id = kb.add_file(
+        owner_id=user["id"],
+        filename=filename,
+        stored_path=path,
+        size=size,
+        sha256=digest,
+    )
+
+    http_url = clean_src if re.match(r"^https?://", clean_src, re.I) else None
+    note_txt = f"คัดกรองจากเว็บ ({clean_date})"
+    try:
+        with db() as c:
+            if http_url:
+                c.execute(
+                    "UPDATE documents SET source_url = ?, note = COALESCE(note, ?) WHERE id = ?",
+                    (http_url, note_txt, doc_id),
+                )
+            else:
+                c.execute(
+                    "UPDATE documents SET note = COALESCE(note, ?) WHERE id = ?",
+                    (f"{note_txt} · {clean_src[:80]}", doc_id),
+                )
+    except sqlite3.Error:
+        pass
+
+    def _delayed_fts_sync():
+        for _ in range(20):
+            time.sleep(1.0)
+            d = kb.get_document(doc_id)
+            if not d or d.get("status") in ("ready", "failed"):
+                break
+        _sync_fts_from_kb(kb)
+
+    threading.Thread(target=_delayed_fts_sync, daemon=True, name="curated-fts-sync").start()
+    log.info("kb_curated_from_web", extra={"fields": {"user": user["id"], "doc_id": doc_id, "bytes": size}})
+    return {"id": doc_id, "filename": filename, "status": "processing"}
 
 
 # ---------------------------------------------------------------
@@ -1233,10 +1526,16 @@ def _safe_ext_view() -> dict:
 
 @router.get("/settings")
 def settings_get(request: Request, user: dict = Depends(current_user)) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_kb_editor_or_admin(user)
     base_view = request.app.state.kb.get_settings_view()
-    return {**base_view, **_safe_ext_view()}
+    if _user_role(user) != "admin":
+        # Knowledge Editor เห็นเฉพาะโครงสร้างตาราง SQL / Data Dictionary เท่านั้น (ซ่อน Connections และค่าโมเดลทั้งหมด)
+        return {
+            "role": "editor",
+            "editor_limited": True,
+            "tables": base_view.get("tables") or [],
+        }
+    return {**base_view, **_safe_ext_view(), "role": "admin", "editor_limited": False}
 
 
 @router.put("/settings")
@@ -1320,8 +1619,7 @@ def settings_table_narrative(
     request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_kb_editor_or_admin(user)
     cols = body.text_columns if body.text_columns is not None else (body.narrative or [])
     try:
         return request.app.state.kb.update_table_narrative(table_name, cols)
@@ -1557,6 +1855,7 @@ class AdminCreateUserRequest(BaseModel):
     last_name: str = Field(default="", max_length=80)
     email: str = Field(default="", max_length=120)
     password: str = Field(min_length=8, max_length=128)
+    role: str | None = Field(default=None, pattern="^(admin|editor|user)$")
     is_admin: bool = False
 
 
@@ -1565,6 +1864,7 @@ class AdminUpdateUserRequest(BaseModel):
     first_name: str | None = Field(default=None, max_length=80)
     last_name: str | None = Field(default=None, max_length=80)
     email: str | None = Field(default=None, max_length=120)
+    role: str | None = Field(default=None, pattern="^(admin|editor|user)$")
     is_admin: bool | None = None
     is_approved: bool | None = None
     new_password: str | None = Field(default=None, max_length=128)
@@ -1573,8 +1873,7 @@ class AdminUpdateUserRequest(BaseModel):
 
 @router.get("/users")
 def admin_list_users(user: dict = Depends(current_user)) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_admin(user)
     from db import ensure_branding_and_avatar_schema
     ensure_phase2_columns()
     ensure_branding_and_avatar_schema()
@@ -1583,16 +1882,15 @@ def admin_list_users(user: dict = Depends(current_user)) -> dict:
         rows = c.execute(
             "SELECT id, username, COALESCE(first_name, '') AS first_name, "
             "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, "
-            "COALESCE(avatar_url, '') AS avatar_url, is_admin, "
+            "COALESCE(avatar_url, '') AS avatar_url, is_admin, COALESCE(role, 'user') AS role, "
             "COALESCE(is_approved, 1) AS is_approved, COALESCE(approval_token, '') AS approval_token, "
             "COALESCE(last_active, created_at) AS last_active, created_at "
             "FROM users ORDER BY is_approved ASC, id ASC"
         ).fetchall()
-    return {
-        "allow_registration": ext["allow_registration"],
-        "kb_admin_only": ext["kb_admin_only"],
-        "require_admin_approval": ext["require_admin_approval"],
-        "users": [
+    users_out = []
+    for r in rows:
+        eff_role = normalize_user_role("admin" if r["is_admin"] else r["role"], r["is_admin"])
+        users_out.append(
             {
                 "id": r["id"],
                 "username": r["username"],
@@ -1601,26 +1899,33 @@ def admin_list_users(user: dict = Depends(current_user)) -> dict:
                 "full_name": _format_full_name(r["first_name"], r["last_name"]),
                 "email": r["email"],
                 "avatar_url": r["avatar_url"],
-                "is_admin": bool(r["is_admin"]),
+                "role": eff_role,
+                "is_admin": eff_role == "admin",
                 "is_approved": bool(r["is_approved"]),
                 "approval_token": r["approval_token"],
                 "last_active": r["last_active"],
                 "created_at": r["created_at"],
             }
-            for r in rows
-        ],
+        )
+    return {
+        "allow_registration": ext["allow_registration"],
+        "kb_admin_only": ext["kb_admin_only"],
+        "require_admin_approval": ext["require_admin_approval"],
+        "users": users_out,
     }
+
 
 @router.post("/users")
 def admin_create_user(body: AdminCreateUserRequest, request: Request, user: dict = Depends(current_user)) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_admin(user)
     ensure_phase2_columns()
     now = time.time()
     pw_hash = hash_password(body.password)
     clean_first = body.first_name.strip()
     clean_last = body.last_name.strip()
     clean_email = body.email.strip().lower()
+    eff_role = normalize_user_role(body.role, body.is_admin)
+    eff_is_admin = int(eff_role == "admin")
 
     if clean_email and not EMAIL_SIMPLE_RE.match(clean_email):
         raise HTTPException(status_code=422, detail="รูปแบบอีเมลไม่ถูกต้อง")
@@ -1631,9 +1936,18 @@ def admin_create_user(body: AdminCreateUserRequest, request: Request, user: dict
         try:
             cur = c.execute(
                 "INSERT INTO users (username, first_name, last_name, password_hash, "
-                "is_admin, is_approved, email, last_active, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 1, ?, 0, ?)",
-                (body.username.strip(), clean_first, clean_last, pw_hash, int(body.is_admin), clean_email, now),
+                "is_admin, role, is_approved, email, last_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, ?)",
+                (
+                    body.username.strip(),
+                    clean_first,
+                    clean_last,
+                    pw_hash,
+                    eff_is_admin,
+                    eff_role,
+                    clean_email,
+                    now,
+                ),
             )
             uid = cur.lastrowid
         except sqlite3.IntegrityError:
@@ -1660,7 +1974,8 @@ def admin_create_user(body: AdminCreateUserRequest, request: Request, user: dict
         "last_name": clean_last,
         "full_name": _format_full_name(clean_first, clean_last),
         "email": clean_email,
-        "is_admin": body.is_admin,
+        "role": eff_role,
+        "is_admin": bool(eff_is_admin),
         "is_approved": True,
     }
 
@@ -1672,8 +1987,7 @@ def admin_update_user(
     request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_admin(user)
     ensure_phase2_columns()
     email_to_notify = None
     username_to_notify = ""
@@ -1683,15 +1997,24 @@ def admin_update_user(
         target = c.execute(
             "SELECT id, username, COALESCE(first_name, '') AS first_name, "
             "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, "
-            "is_admin, COALESCE(is_approved, 1) AS is_approved "
+            "is_admin, COALESCE(role, 'user') AS role, COALESCE(is_approved, 1) AS is_approved "
             "FROM users WHERE id = ?",
             (target_id,),
         ).fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="ไม่พบผู้ใช้นี้")
 
-        if body.is_admin is False and target["is_admin"]:
-            admin_count = c.execute("SELECT COUNT(*) FROM users WHERE is_admin = 1").fetchone()[0]
+        cur_role = normalize_user_role("admin" if target["is_admin"] else target["role"], target["is_admin"])
+        next_role: str | None = None
+        if body.role is not None:
+            next_role = normalize_user_role(body.role, None)
+        elif body.is_admin is not None:
+            next_role = "admin" if body.is_admin else "user"
+
+        if next_role is not None and next_role != "admin" and cur_role == "admin":
+            admin_count = c.execute(
+                "SELECT COUNT(*) FROM users WHERE is_admin = 1 OR role = 'admin'"
+            ).fetchone()[0]
             if admin_count <= 1:
                 raise HTTPException(status_code=409, detail="ไม่สามารถถอดสิทธิ์ผู้ดูแลระบบคนสุดท้ายได้")
 
@@ -1715,8 +2038,11 @@ def admin_update_user(
         if body.last_name is not None:
             c.execute("UPDATE users SET last_name = ? WHERE id = ?", (body.last_name.strip(), target_id))
 
-        if body.is_admin is not None:
-            c.execute("UPDATE users SET is_admin = ? WHERE id = ?", (int(body.is_admin), target_id))
+        if next_role is not None:
+            c.execute(
+                "UPDATE users SET role = ?, is_admin = ? WHERE id = ?",
+                (next_role, int(next_role == "admin"), target_id),
+            )
 
         if body.is_approved is not None:
             was_approved = bool(target["is_approved"])
@@ -1786,8 +2112,7 @@ class TableColumnDescRequest(BaseModel):
 
 @router.get("/settings/table-descriptions")
 def settings_get_table_descriptions(user: dict = Depends(current_user)):
-    if not user.get("is_admin"):
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_kb_editor_or_admin(user)
     from db import get_table_column_descriptions
     return get_table_column_descriptions()
 
@@ -1798,8 +2123,7 @@ def settings_save_table_descriptions(
     body: TableColumnDescRequest,
     user: dict = Depends(current_user),
 ):
-    if not user.get("is_admin"):
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
+    require_kb_editor_or_admin(user)
     from db import get_table_column_descriptions, set_table_column_descriptions
     set_table_column_descriptions(table_name, body.descriptions or {})
     return {"ok": True, "descriptions": get_table_column_descriptions(table_name)}
@@ -1881,14 +2205,22 @@ def update_system_branding(body: BrandingUpdateRequest, user: dict = Depends(cur
 def get_my_profile(user: dict = Depends(current_user)):
     from db import ensure_branding_and_avatar_schema
     ensure_branding_and_avatar_schema()
+    ensure_phase2_columns()
     with db() as c:
         row = c.execute(
             "SELECT id, username, COALESCE(first_name, '') AS first_name, "
             "COALESCE(last_name, '') AS last_name, COALESCE(email, '') AS email, "
-            "COALESCE(avatar_url, '') AS avatar_url, is_admin FROM users WHERE id = ?",
+            "COALESCE(avatar_url, '') AS avatar_url, is_admin, COALESCE(role, 'user') AS role "
+            "FROM users WHERE id = ?",
             (user["id"],),
         ).fetchone()
-    return dict(row) if row else {}
+    if not row:
+        return {}
+    out = dict(row)
+    eff_role = normalize_user_role("admin" if out["is_admin"] else out.get("role"), out["is_admin"])
+    out["role"] = eff_role
+    out["is_admin"] = eff_role == "admin"
+    return out
 
 
 def _check_old_pw(plain_pw: str, stored_hash: str) -> bool:

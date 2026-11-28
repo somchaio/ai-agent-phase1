@@ -2,7 +2,7 @@ name: ai-agent-production
 
 services:
   ai-agent:
-    image: somchaio/ai-agent:v1.0.0
+    image: somchaio/ai-agent:latest
     # หรือดึงตรงจาก Docker Hub: image: <DOCKERHUB_USER>/ai-agent:v1.0.0
     container_name: ai-agent
     restart: always
@@ -125,3 +125,5 @@ services:
 volumes:
   ai_agent_data:
   hf_model_cache:
+extra_hosts:
+      - "host.docker.internal:host-gateway"

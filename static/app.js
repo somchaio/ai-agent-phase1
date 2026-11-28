@@ -454,6 +454,76 @@ function ensureExtraStyles() {
       color: var(--muted);
       margin-top: 2px;
     }
+    /* --- Sprint 1 & 2: User Message Actions, Editor Role & Web-to-KB --- */
+    .user-msg-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 4px;
+      opacity: 0.25;
+      transition: opacity 0.15s ease;
+    }
+    .msg.user:hover .user-msg-actions,
+    .user-msg-actions:focus-within {
+      opacity: 1;
+    }
+    .btn-user-act {
+      padding: 2px 8px;
+      font-size: 11.5px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .btn-user-act:hover {
+      background: #eff6ff;
+      border-color: #93c5fd;
+      color: #1d4ed8;
+    }
+    .role-editor {
+      background: #ede9fe;
+      color: #6d28d9;
+      border: 1px solid #ddd6fe;
+    }
+    .btn-curate-kb {
+      padding: 3px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+      background: #ecfdf5;
+      border: 1px solid #6ee7b7;
+      color: #047857;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-curate-kb:hover {
+      background: #d1fae5;
+    }
+    .qa-filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .qa-status-btn {
+      padding: 3px 9px;
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 999px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .qa-status-btn.pending {
+      background: #fef3c7;
+      color: #92400e;
+      border-color: #fde68a;
+    }
+    .qa-status-btn.resolved {
+      background: #dcfce7;
+      color: #166534;
+      border-color: #86efac;
+    }
   `;
   document.head.appendChild(st);
 }
@@ -1072,21 +1142,61 @@ async function copyTextToClipboard(text) {
 }
 
 // ---------- API Client หลัก ----------
+function formatApiErrorDetail(detail, status) {
+  if (!detail) return `ผิดพลาด (${status})`;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail.map((item) => {
+      if (typeof item === "string") return item;
+      const field = Array.isArray(item?.loc) ? String(item.loc[item.loc.length - 1] || "") : "";
+      const type = String(item?.type || "");
+      const msg = String(item?.msg || "");
+
+      if (field === "password" || field === "new_password") {
+        if (type.includes("too_short") || msg.includes("at least 8")) {
+          return "รหัสผ่านต้องมีความยาวอย่างน้อย 8 ตัวอักษร";
+        }
+        if (type.includes("too_long")) {
+          return "รหัสผ่านยาวเกินกำหนด (ไม่เกิน 128 ตัวอักษร)";
+        }
+      }
+      if (field === "username") {
+        return "ชื่อผู้ใช้ต้องมีความยาว 3–32 ตัวอักษร และใช้ได้เฉพาะ A-Z, a-z, 0-9, _ . -";
+      }
+      if (field === "email") {
+        return "รูปแบบอีเมลไม่ถูกต้อง";
+      }
+      if (field === "source_url") {
+        return "กรุณาระบุแหล่งที่มาหรือ URL อ้างอิง";
+      }
+      if (field === "retrieved_date") {
+        return "กรุณาระบุวันที่ได้มาของข้อมูล";
+      }
+      return field ? `${field}: ${msg || "ข้อมูลไม่ถูกต้อง"}` : msg || "ข้อมูลที่กรอกไม่ถูกต้องตามเงื่อนไข";
+    });
+    return [...new Set(msgs.filter(Boolean))].join(" · ");
+  }
+  if (typeof detail === "object") {
+    return detail.message || detail.msg || JSON.stringify(detail);
+  }
+  return String(detail);
+}
+
 async function api(method, path, body) {
   const opts = { method, credentials: "same-origin", headers: {} };
-  if (body !== undefined) {
+  if (body instanceof FormData) {
+    opts.body = body;
+  } else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-
-  const res = await fetch("/web" + path, opts);
-  if (res.status === 401 && path !== "/me" && path !== "/login") {
-    showAuth();
-    throw new Error("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
-  }
-
+  const res = await fetch(`/web${path}`, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || `เกิดข้อผิดพลาด (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(formatApiErrorDetail(data.detail, res.status));
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -1306,22 +1416,45 @@ async function showAuth() {
   setAuthMode("login");
 }
 
+function getUserRole(u = currentUser) {
+  if (!u) return "user";
+  if (u.is_admin || u.role === "admin") return "admin";
+  if (u.is_editor || u.role === "editor") return "editor";
+  return "user";
+}
+
+function isAdminUser(u = currentUser) {
+  return getUserRole(u) === "admin";
+}
+
+function canManageKbUser(u = currentUser) {
+  const r = getUserRole(u);
+  return r === "admin" || r === "editor";
+}
+
+function formatRoleLabel(u) {
+  const r = getUserRole(u);
+  if (r === "admin") return "Admin";
+  if (r === "editor") return "Knowledge Editor";
+  return "User";
+}
+
 function applyKbRbacUI() {
-  const isAdmin = Boolean(currentUser && currentUser.is_admin);
-  const canModifyKb = isAdmin || !kbAdminOnlyUpload;
+  const canManage = canManageKbUser();
+  const canModifyKb = canManage || !kbAdminOnlyUpload;
   if ($("#kb-upload-card")) $("#kb-upload-card").hidden = !canModifyKb;
   if ($("#kb-readonly-banner")) $("#kb-readonly-banner").hidden = canModifyKb;
+  $("#app").classList.toggle("role-user-view", !canManage);
 
-  $("#app").classList.toggle("role-user-view", !isAdmin);
   $$("#kb-view .kb-table th.col-name").forEach((th, idx) => {
-    if (!isAdmin) {
+    if (!canManage) {
       th.textContent = idx === 1 ? "รายการประกาศ" : "ชื่อไฟล์ / รายการ";
     } else {
       th.textContent = idx === 1 ? "หัวข้อประกาศ / ลิงก์ต้นฉบับ" : "ชื่อไฟล์";
     }
   });
   $$("#kb-view .kb-table th.col-date").forEach((th) => {
-    th.textContent = isAdmin ? "วันที่" : "วันที่นำเข้า";
+    th.textContent = canManage ? "วันที่" : "วันที่นำเข้า";
   });
 }
 
@@ -1340,6 +1473,9 @@ function ensureKbSevenColumnsDom() {
     }
   }
 }
+
+let qaRatingFilter = "all";
+let qaStatusFilter = "all";
 
 function ensureQaSettingsTabDom() {
   const tabsWrap = $("#settings-view .kb-tabs");
@@ -1362,10 +1498,22 @@ function ensureQaSettingsTabDom() {
       <div class="kb-card">
         <div class="st-head-between">
           <div>
-            <div class="kb-card-title">📊 รายงานตรวจสอบคุณภาพการตอบคำถาม (QA Evaluation Log — เก็บใน app.sqlite ตาราง messages)</div>
-            <div class="meta">รวบรวมทุกคำตอบที่ผู้ใช้หรือผู้ดูแลกด 👍 (ถูกต้อง) หรือ 👎 (ต้องปรับปรุง พร้อมหมายเหตุ) จากหน้าแชท</div>
+            <div class="kb-card-title">📊 รายงานตรวจสอบคุณภาพการตอบคำถาม (QA Evaluation Log)</div>
+            <div class="meta">กรองดูรายการที่ผู้ใช้แจ้งปรับปรุง (👎) และคลิกป้ายสถานะเพื่อบันทึกว่าอัปเดตเข้าคลังความรู้แล้ว</div>
           </div>
           <button type="button" id="btn-refresh-qalog" class="btn-secondary">↻ รีเฟรชข้อมูล</button>
+        </div>
+        <div class="qa-filter-bar">
+          <select id="qa-filter-rating" style="width:auto;min-width:190px;padding:6px 10px;font-size:13px">
+            <option value="all">คะแนนทั้งหมด (👍 + 👎)</option>
+            <option value="bad">เฉพาะต้องปรับปรุง (👎)</option>
+            <option value="good">เฉพาะตอบถูกต้อง (👍)</option>
+          </select>
+          <select id="qa-filter-status" style="width:auto;min-width:210px;padding:6px 10px;font-size:13px">
+            <option value="all">สถานะทั้งหมด</option>
+            <option value="pending">⏳ เฉพาะรอตรวจสอบ</option>
+            <option value="resolved">✓ อัปเดตเข้าคลังความรู้แล้ว</option>
+          </select>
         </div>
         <div id="st-qalog-summary" class="inspect-summary-bar" style="margin-top:10px"></div>
         <div id="st-qalog-list" style="display:flex;flex-direction:column;gap:10px;margin-top:10px"></div>
@@ -1373,6 +1521,14 @@ function ensureQaSettingsTabDom() {
     `;
     bodyWrap.appendChild(sec);
     $("#btn-refresh-qalog").addEventListener("click", loadSettingsQaLogPanel);
+    $("#qa-filter-rating").addEventListener("change", (e) => {
+      qaRatingFilter = e.target.value;
+      loadSettingsQaLogPanel();
+    });
+    $("#qa-filter-status").addEventListener("change", (e) => {
+      qaStatusFilter = e.target.value;
+      loadSettingsQaLogPanel();
+    });
   }
 }
 
@@ -1382,34 +1538,79 @@ async function loadSettingsQaLogPanel() {
   const listEl = $("#st-qalog-list");
   if (!sumEl || !listEl) return;
   try {
-    const data = await api("GET", "/qa-feedback");
+    const qs = `?rating_filter=${encodeURIComponent(qaRatingFilter)}&status_filter=${encodeURIComponent(qaStatusFilter)}`;
+    const data = await api("GET", `/qa-feedback${qs}`);
     const total = (data.good_count || 0) + (data.bad_count || 0);
     const rate = total > 0 ? Math.round((data.good_count / total) * 100) : 100;
+    const pendBad = Number(data.pending_bad_count ?? data.bad_count ?? 0);
     if ($("#badge-qalog")) {
-      $("#badge-qalog").textContent = data.bad_count > 0 ? `${total} (👎${data.bad_count})` : String(total);
+      $("#badge-qalog").textContent = pendBad > 0 ? `${total} (รอตรวจ ${pendBad})` : String(total);
     }
     sumEl.innerHTML = `
       <span>👍 <strong>ตอบถูกต้อง:</strong> ${data.good_count} ครั้ง</span> ·
-      <span>👎 <strong>ต้องปรับปรุง:</strong> ${data.bad_count} ครั้ง</span> ·
-      <span>🎯 <strong>อัตราความพึงพอใจ:</strong> ${total > 0 ? rate + "%" : "ยังไม่มีการประเมิน"}</span>
+      <span>👎 <strong>ต้องปรับปรุง:</strong> ${data.bad_count} ครั้ง (⏳ รอตรวจสอบ ${pendBad} · ✓ แก้ไขแล้ว ${data.resolved_bad_count || 0})</span> ·
+      <span>🎯 <strong>ความพึงพอใจ:</strong> ${total > 0 ? rate + "%" : "ยังไม่มีการประเมิน"}</span>
     `;
     listEl.replaceChildren();
     if (!data.items || data.items.length === 0) {
-      listEl.innerHTML = '<div class="inspect-ok-box">ยังไม่มีรายการประเมินคำตอบ กดปุ่ม 👍 หรือ 👎 ใต้คำตอบในห้องแชทเพื่อบันทึกผลตรวจสอบได้เลยครับ</div>';
+      listEl.innerHTML = '<div class="inspect-ok-box">ไม่พบรายการตามตัวกรองที่เลือกครับ</div>';
       return;
     }
     for (const it of data.items) {
       const isBad = it.rating < 0;
+      const curStatus = it.qa_status === "resolved" ? "resolved" : "pending";
       const card = document.createElement("div");
       card.className = "inspect-chunk-card";
-      card.style.borderColor = isBad ? "#b91c1c" : "#15803d";
-      card.innerHTML = `
-        <div class="inspect-chunk-head">
-          <span style="color:${isBad ? "#fca5a5" : "#86efac"}">${isBad ? "👎 ต้องปรับปรุง" : "👍 ถูกต้อง"} · โดย ${escapeHtml(it.username)} (${fmtDate(it.created_at)})</span>
-          <span>Agent: ${escapeHtml(it.agent || "-")}</span>
-        </div>
-        <div class="inspect-chunk-body"><strong>คำถาม:</strong> ${escapeHtml(it.question || "-")}\n<strong>คำตอบ:</strong> ${escapeHtml((it.answer || "").slice(0, 450))}${(it.answer || "").length > 450 ? "..." : ""}${it.feedback_note ? `\n\n<span style="color:#fde047">📝 หมายเหตุที่ต้องแก้: ${escapeHtml(it.feedback_note)}</span>` : ""}</div>
-      `;
+      card.style.borderColor = isBad ? (curStatus === "resolved" ? "#15803d" : "#b91c1c") : "#15803d";
+
+      const head = document.createElement("div");
+      head.className = "inspect-chunk-head";
+      head.style.alignItems = "center";
+      head.style.gap = "8px";
+      head.style.flexWrap = "wrap";
+
+      const leftSpan = document.createElement("span");
+      leftSpan.style.color = isBad ? "#fca5a5" : "#86efac";
+      leftSpan.textContent = `${isBad ? "👎 ต้องปรับปรุง" : "👍 ถูกต้อง"} · โดย ${it.username} (${fmtDate(it.created_at)})`;
+
+      const rightBox = document.createElement("div");
+      rightBox.style.display = "inline-flex";
+      rightBox.style.alignItems = "center";
+      rightBox.style.gap = "8px";
+
+      if (isBad) {
+        const stBtn = document.createElement("button");
+        stBtn.type = "button";
+        stBtn.className = `qa-status-btn ${curStatus}`;
+        stBtn.textContent = curStatus === "resolved" ? "✓ อัปเดตเข้าคลังความรู้แล้ว" : "⏳ รอตรวจสอบ (คลิกเมื่อแก้แล้ว)";
+        stBtn.addEventListener("click", async () => {
+          const nextSt = curStatus === "resolved" ? "pending" : "resolved";
+          stBtn.disabled = true;
+          try {
+            await api("PATCH", `/qa-feedback/${it.id}/status`, { qa_status: nextSt });
+            await loadSettingsQaLogPanel();
+          } catch (err) {
+            uiAlert(err.message, "อัปเดตสถานะไม่สำเร็จ");
+            stBtn.disabled = false;
+          }
+        });
+        rightBox.appendChild(stBtn);
+      }
+
+      const agSpan = document.createElement("span");
+      agSpan.textContent = `Agent: ${it.agent || "-"}`;
+      rightBox.appendChild(agSpan);
+
+      head.append(leftSpan, rightBox);
+
+      const bodyDiv = document.createElement("div");
+      bodyDiv.className = "inspect-chunk-body";
+      bodyDiv.innerHTML =
+        `<strong>คำถาม:</strong> ${escapeHtml(it.question || "-")}\n` +
+        `<strong>คำตอบ:</strong> ${escapeHtml((it.answer || "").slice(0, 450))}${(it.answer || "").length > 450 ? "..." : ""}` +
+        (it.feedback_note ? `\n\n<span style="color:#fde047">📝 หมายเหตุที่ต้องแก้: ${escapeHtml(it.feedback_note)}</span>` : "");
+
+      card.append(head, bodyDiv);
       listEl.appendChild(card);
     }
   } catch (err) {
@@ -1425,11 +1626,17 @@ async function enterApp(user) {
 
   $("#auth").hidden = true;
   $("#app").hidden = false;
+
+  const roleVal = getUserRole(user);
+  const canManage = canManageKbUser(user);
   const fullName = `${user.first_name || ""} ${user.last_name || ""}`.trim();
   const displayWho = fullName ? `${fullName} (${user.username})` : user.username;
-  $("#who").textContent = displayWho + (user.is_admin ? " · Admin" : "");
+  const roleSuffix = roleVal === "admin" ? " · Admin" : roleVal === "editor" ? " · Editor" : "";
+  $("#who").textContent = displayWho + roleSuffix;
   if ($("#user-avatar")) $("#user-avatar").textContent = (user.username || "U").slice(0, 2).toUpperCase();
-  if ($("#open-settings")) $("#open-settings").hidden = !user.is_admin;
+
+  // เปิดเมนู Settings ให้ทั้ง Admin และ Knowledge Editor (แต่ข้างในจะซ่อนแท็บตามสิทธิ์)
+  if ($("#open-settings")) $("#open-settings").hidden = !canManage;
   $("#password").value = "";
 
   ensureKbSevenColumnsDom();
@@ -1440,7 +1647,7 @@ async function enterApp(user) {
   const topBar = $("#chat-top-bar");
   if (topBar) {
     let repBtn = $("#btn-qa-report");
-    if (user.is_admin && !repBtn) {
+    if (canManage && !repBtn) {
       topBar.style.display = "flex";
       topBar.style.justifyContent = "space-between";
       topBar.style.alignItems = "center";
@@ -1454,7 +1661,7 @@ async function enterApp(user) {
       repBtn.addEventListener("click", openQaFeedbackReportModal);
       topBar.appendChild(repBtn);
     } else if (repBtn) {
-      repBtn.hidden = !user.is_admin;
+      repBtn.hidden = !canManage;
     }
   }
 
@@ -1618,13 +1825,13 @@ const ROUTE_LABELS = {
 };
 
 function resolveOriginalDocHref(filename, page) {
-  // if (!filename) return "";
-  if (!filename || !(currentUser && currentUser.is_admin)) return "";
+  if (!filename || !canManageKbUser()) return "";
   const matchedDoc = kbDocsCache.find((d) => d.filename === filename && d.kind !== "url");
   if (!matchedDoc) return "";
   const pageHash = page !== undefined && page !== null && String(page).match(/^\d+$/) ? `#page=${page}` : "";
   return `/web/knowledge/${matchedDoc.id}/file${pageHash}`;
 }
+
 
 function buildCitationElement(src) {
   const labelParts = [];
@@ -1977,6 +2184,18 @@ function buildAssistantFooter(rawContent, route, sources, stopped = false, meta 
 
     rightWrap.append(btnUp, btnDown);
   }
+// แสดงปุ่มบันทึกเข้าคลังความรู้เฉพาะ Admin / Knowledge Editor เมื่อเป็นผลค้นจากเว็บ (route === "web")
+  if (canManageKbUser() && route === "web" && rawContent && !stopped) {
+    const curateBtn = document.createElement("button");
+    curateBtn.type = "button";
+    curateBtn.className = "btn-curate-kb";
+    curateBtn.textContent = "📥 บันทึกข้อมูลนี้เข้าคลังความรู้";
+    curateBtn.title = "ตรวจสอบและบันทึกคำตอบจากเว็บนี้เข้าสู่คลังความรู้ของหน่วยงาน";
+    curateBtn.addEventListener("click", () =>
+      openCurateWebToKbModal(prevUserQuestion || "", rawContent, sources || [])
+    );
+    rightWrap.appendChild(curateBtn);
+  }
 
   if (rawContent) {
     const copyBtn = document.createElement("button");
@@ -2022,14 +2241,49 @@ function appendBubble(role, content, route, askWeb = false, prevUserQuestion = n
   } else {
     body.textContent = content;
   }
-
   wrap.appendChild(body);
+
+  // Sprint 1 (แบบ 1A): ปุ่มคัดลอกคำถาม (📋) และแก้ไขคำถามเพื่อถามใหม่ (✎)
+  if (role === "user" && content) {
+    const actBar = document.createElement("div");
+    actBar.className = "user-msg-actions";
+
+    const copyQBtn = document.createElement("button");
+    copyQBtn.type = "button";
+    copyQBtn.className = "btn-user-act";
+    copyQBtn.textContent = "📋 คัดลอก";
+    copyQBtn.title = "คัดลอกข้อความคำถามนี้";
+    copyQBtn.addEventListener("click", async () => {
+      const ok = await copyTextToClipboard(content);
+      if (ok) {
+        copyQBtn.textContent = "✓ คัดลอกแล้ว";
+        setTimeout(() => (copyQBtn.textContent = "📋 คัดลอก"), 1500);
+      }
+    });
+
+    const editQBtn = document.createElement("button");
+    editQBtn.type = "button";
+    editQBtn.className = "btn-user-act";
+    editQBtn.textContent = "✎ แก้ไข";
+    editQBtn.title = "ดึงคำถามนี้ลงมาแก้ไขในช่องพิมพ์เพื่อถามใหม่";
+    editQBtn.addEventListener("click", () => {
+      const inp = $("#input");
+      if (!inp || busy) return;
+      inp.value = content;
+      inp.style.height = "auto";
+      inp.style.height = Math.min(inp.scrollHeight, 160) + "px";
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    });
+
+    actBar.append(copyQBtn, editQBtn);
+    wrap.appendChild(actBar);
+  }
 
   if (role === "assistant") {
     wrap.appendChild(buildAssistantFooter(content, route, sources, stopped, { ...meta, prevUserQuestion }));
   }
-
-  if (role === "assistant" && askWeb && prevUserQuestion) {
+  if (role === "assistant" && askWeb && prevUserQuestion && canManageKbUser()) {
     wrap.appendChild(buildWebConfirmBar(prevUserQuestion));
   }
 
@@ -2128,7 +2382,7 @@ function createStreamingBubble(initialStatus) {
           prevUserQuestion,
         })
       );
-      if (askWeb && prevUserQuestion && !stopped) {
+      if (askWeb && prevUserQuestion && !stopped && canManageKbUser()) {
         wrap.appendChild(buildWebConfirmBar(prevUserQuestion));
       }
       box.scrollTop = box.scrollHeight;
@@ -2612,7 +2866,7 @@ async function loadKb() {
   $("#kb-hint").textContent = `รองรับ ${exts} · ขนาดไม่เกิน ${data.max_mb} MB ต่อไฟล์ (PDF สแกนและรูปภาพจะ OCR อัตโนมัติ)`;
 
   kbDocsCache = data.documents || [];
-  const isAdmin = Boolean(currentUser && currentUser.is_admin);
+  const isAdmin = canManageKbUser();
   if (data.crawl && isAdmin) {
     $("#kb-crawl-box").hidden = false;
     $("#tab-btn-blocked").hidden = false;
@@ -2825,7 +3079,7 @@ async function openInspectDocModal(docId) {
 function renderDocTable(tbody, docs, modeType) {
   tbody.replaceChildren();
   ensureKbSevenColumnsDom();
-  const isAdmin = Boolean(currentUser && currentUser.is_admin);
+  const isAdmin = canManageKbUser();
 
   if (docs.length === 0) {
     const tr = document.createElement("tr");
@@ -3106,8 +3360,8 @@ $("#kb-form").addEventListener("submit", async (e) => {
   const files = Array.from($("#kb-file").files);
   if (files.length === 0) return;
 
-  if (kbAdminOnlyUpload && !(currentUser && currentUser.is_admin)) {
-    $("#kb-msg").textContent = "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่อัปโหลดเอกสารเข้าคลังความรู้กลางได้";
+  if (kbAdminOnlyUpload && !canManageKbUser()) {
+    $("#kb-msg").textContent = "เฉพาะ Admin และ Knowledge Editor เท่านั้นที่อัปโหลดเอกสารเข้าคลังความรู้กลางได้";
     return;
   }
 
@@ -3204,17 +3458,14 @@ if ($("#btn-save-autocrawl")) {
     btn.disabled = true;
     $("#kb-msg").textContent = "";
     try {
-      const curSettings = await api("GET", "/settings");
       const nextRun = enabled ? Math.floor(Date.now() / 1000) + interval * 3600 : null;
-      const updated = await api("PUT", "/settings", {
-        ...curSettings,
+      const updated = await api("PUT", "/knowledge/autocrawl-schedule", {
         auto_crawl_enabled: enabled,
         auto_crawl_interval_hours: interval,
-        auto_crawl_next_run: nextRun,
       });
       autoCrawlEnabled = Boolean(updated.auto_crawl_enabled ?? enabled);
       autoCrawlIntervalHours = Number(updated.auto_crawl_interval_hours || interval);
-      autoCrawlNextRunTs = updated.auto_crawl_next_run || nextRun;
+      autoCrawlNextRunTs = updated.auto_crawl_next_run ?? nextRun;
       renderAutoCrawlMeta(updated.auto_crawl_last_run);
     } catch (err) {
       $("#kb-msg").textContent = err.message;
@@ -3233,14 +3484,45 @@ const EMBEDDING_PRESETS = {
   custom: { size: 1000, overlap: 120, k: 4, dist: 0.7, label: "Custom (1000 / 120 / 4)" },
 };
 
-function setSettingsTab(tab) {
+function applySettingsRoleVisibility() {
   ensureQaSettingsTabDom();
+  const isAdmin = isAdminUser();
+
+  const connTabBtn = document.querySelector('.st-main-tab[data-st-tab="connections"]');
+  const modelsTabBtn = document.querySelector('.st-main-tab[data-st-tab="models"]');
+  const usersTabBtn = document.querySelector('.st-main-tab[data-st-tab="users"]');
+
+  if (connTabBtn) connTabBtn.hidden = !isAdmin;
+  if (usersTabBtn) usersTabBtn.hidden = !isAdmin;
+  if (modelsTabBtn) {
+    modelsTabBtn.textContent = isAdmin
+      ? "🧠 Models / Embedding / OCR"
+      : "📖 จัดการตาราง Excel / CSV (Data Dictionary)";
+  }
+
+  // ซ่อนฟอร์มตั้งค่า LLM/Embedding/OCR และคำเตือน Rebuild เมื่อเป็น Knowledge Editor
+  if ($("#settings-form")) $("#settings-form").hidden = !isAdmin;
+  if (!isAdmin && $("#st-rebuild-warn")) $("#st-rebuild-warn").hidden = true;
+  if ($("#st-tables-card-title")) {
+    $("#st-tables-card-title").textContent = isAdmin
+      ? "4. การจัดการคอลัมน์ไฟล์ตารางและคำอธิบาย Data Dictionary (Excel / CSV)"
+      : "📖 การจัดการคอลัมน์ไฟล์ตารางและคำอธิบาย Data Dictionary (Excel / CSV)";
+  }
+}
+
+function setSettingsTab(tab) {
+  applySettingsRoleVisibility();
+  const isAdmin = isAdminUser();
+  if (!isAdmin && (tab === "connections" || tab === "users")) {
+    tab = "qalog";
+  }
   $$(".st-main-tab").forEach((b) => b.classList.toggle("active", b.dataset.stTab === tab));
-  if ($("#st-panel-connections")) $("#st-panel-connections").hidden = tab !== "connections";
+  if ($("#st-panel-connections")) $("#st-panel-connections").hidden = tab !== "connections" || !isAdmin;
   if ($("#st-panel-models")) $("#st-panel-models").hidden = tab !== "models";
-  if ($("#st-panel-users")) $("#st-panel-users").hidden = tab !== "users";
+  if ($("#st-panel-users")) $("#st-panel-users").hidden = tab !== "users" || !isAdmin;
   if ($("#st-panel-qalog")) $("#st-panel-qalog").hidden = tab !== "qalog";
-  if (tab === "users") {
+
+  if (tab === "users" && isAdmin) {
     ensureUsersExtraControls();
     guardSearchInputsAgainstAutofill();
     if ($("#users-search")) {
@@ -3318,7 +3600,8 @@ function fillSelectWithModels(selectEl, models, currentValue, filterFn) {
 async function openSettings() {
   stopKbPolling();
   showMainView("settings");
-  setSettingsTab("connections");
+  applySettingsRoleVisibility();
+  setSettingsTab(isAdminUser() ? "connections" : "qalog");
   $("#st-msg").textContent = "";
   $("#st-ok").hidden = true;
   if ($("#st-test-llm-res")) $("#st-test-llm-res").hidden = true;
@@ -3334,7 +3617,12 @@ async function openSettings() {
   }
   renderChatList();
   const s = await api("GET", "/settings");
-  populateSettingsForm(s);
+  if (s && s.editor_limited) {
+    renderTablesSettings(s.tables || []);
+    loadSettingsQaLogPanel().catch(() => {});
+  } else {
+    populateSettingsForm(s);
+  }
 }
 
 function populateSettingsForm(s) {
@@ -4688,13 +4976,17 @@ function renderUsersTable() {
     tdName.appendChild(nameWrap);
 
     const tdRole = document.createElement("td");
+    const uRole = getUserRole(u);
     const roleBtn = document.createElement("button");
     roleBtn.type = "button";
-    roleBtn.className = "role-badge " + (u.is_admin ? "role-admin" : "role-user");
-    roleBtn.textContent = u.is_admin ? "Admin" : "User";
+    const roleClass = uRole === "admin" ? "role-admin" : uRole === "editor" ? "role-editor" : "role-user";
+    roleBtn.className = `role-badge ${roleClass}`;
+    roleBtn.textContent = formatRoleLabel(u);
+    roleBtn.title = "คลิกเพื่อสลับสิทธิ์ (User → Knowledge Editor → Admin)";
     roleBtn.addEventListener("click", async () => {
+      const nextRole = uRole === "user" ? "editor" : uRole === "editor" ? "admin" : "user";
       try {
-        await api("PATCH", `/users/${u.id}`, { is_admin: !u.is_admin });
+        await api("PATCH", `/users/${u.id}`, { role: nextRole, is_admin: nextRole === "admin" });
         await loadUsers();
       } catch (err) {
         uiAlert(err.message, "ไม่สามารถเปลี่ยนสิทธิ์ได้");
@@ -4783,7 +5075,7 @@ function openUserModal(u) {
     $("#edit-user-avatar").textContent = u.username.slice(0, 1).toUpperCase();
     $("#edit-user-name-display").textContent = fullName ? `${fullName} (${u.username})` : u.username;
     $("#edit-user-created-display").textContent = `สร้างเมื่อ ${fmtDateEn(u.created_at)}`;
-    $("#edit-user-role").value = u.is_admin ? "admin" : "user";
+    $("#edit-user-role").value = getUserRole(u);
     $("#edit-user-username").value = u.username;
     if ($("#edit-user-firstname")) $("#edit-user-firstname").value = u.first_name || "";
     if ($("#edit-user-lastname")) $("#edit-user-lastname").value = u.last_name || "";
@@ -4829,7 +5121,8 @@ if ($("#form-user")) {
   $("#form-user").addEventListener("submit", async (e) => {
     e.preventDefault();
     const uid = $("#edit-user-id").value;
-    const is_admin = $("#edit-user-role").value === "admin";
+    const role = $("#edit-user-role").value || "user";
+    const is_admin = role === "admin";
     const username = $("#edit-user-username").value.trim();
     const first_name = $("#edit-user-firstname") ? $("#edit-user-firstname").value.trim() : "";
     const last_name = $("#edit-user-lastname") ? $("#edit-user-lastname").value.trim() : "";
@@ -4842,6 +5135,7 @@ if ($("#form-user")) {
           first_name,
           last_name,
           email,
+          role,
           is_admin,
           new_password: pw || null,
         });
@@ -4852,6 +5146,7 @@ if ($("#form-user")) {
           last_name,
           email,
           password: pw,
+          role,
           is_admin,
         });
       }
@@ -5016,6 +5311,7 @@ function applyBrandingToDOM() {
 }
 
 function ensureAdminBrandingCard() {
+  if (!isAdminUser()) return;
   const connPanel = $("#st-panel-connections");
   if (!connPanel || $("#admin-branding-card")) return;
 
@@ -5241,7 +5537,7 @@ function openMyProfileModal() {
       $("#my-prof-username-lbl").textContent =
         `บัญชีผู้ใช้: @${prof.username}` +
         (prof.email ? ` · ${prof.email}` : "") +
-        (prof.is_admin ? " · Admin" : " · User");
+        ` · ${formatRoleLabel(prof)}`
       $("#my-prof-cur-pw").value = "";
       $("#my-prof-new-pw").value = "";
       $("#my-prof-conf-pw").value = "";
@@ -5301,3 +5597,105 @@ function openMyProfileModal() {
     $("#new-chat").addEventListener("click", () => setTimeout(applyBrandingToDOM, 30));
   }
 })();
+
+// ---------- Sprint 2: Modal คัดกรองผลค้นเว็บเพื่อบันทึกเข้าคลังความรู้ (Editor / Admin) ----------
+function openCurateWebToKbModal(questionText, answerText, sources) {
+  let modal = $("#modal-curate-kb");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-curate-kb";
+    modal.className = "modal-backdrop";
+    modal.hidden = true;
+    modal.innerHTML = `
+      <form id="form-curate-kb" class="modal-dialog xl">
+        <div class="modal-head">
+          <span>📥 บันทึกผลค้นเว็บเข้าคลังความรู้ (Curate Web to Knowledge Base)</span>
+          <button type="button" id="close-curate-kb" class="modal-close">✕</button>
+        </div>
+        <div class="meta" style="color:#d4d4d8">
+          ตรวจสอบและปรับแต่งข้อความสรุปก่อนนำเข้าคลังความรู้ เมื่อบันทึกแล้วผู้ใช้งานทั่วไป (User) จะถามเรื่องนี้ได้ทันทีโดยไม่ต้องค้นเว็บภายนอก
+        </div>
+        <div class="st-row">
+          <label for="curate-title">หัวข้อเอกสาร / คำถามอ้างอิง</label>
+          <input id="curate-title" type="text" maxlength="160" required placeholder="ระบุหัวข้อสั้นๆ สำหรับตั้งชื่อเอกสารในคลังความรู้">
+        </div>
+        <div class="reg-name-row">
+          <div class="st-row">
+            <label for="curate-source-url">แหล่งที่มา / URL อ้างอิง (บังคับกรอก *)</label>
+            <input id="curate-source-url" type="text" maxlength="500" required placeholder="https://... หรือชื่อหน่วยงานต้นทาง">
+          </div>
+          <div class="st-row">
+            <label for="curate-date">วันที่ได้มาของข้อมูล (บังคับกรอก *)</label>
+            <input id="curate-date" type="date" required>
+          </div>
+        </div>
+        <div class="st-row">
+          <label for="curate-content">เนื้อหาที่ผ่านการตรวจสอบแล้ว (แก้ไขเพิ่มเติมได้)</label>
+          <textarea id="curate-content" rows="9" maxlength="30000" required style="background:#27272a;border:1px solid #3f3f46;color:#f4f4f5;border-radius:8px;padding:10px;line-height:1.6"></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" id="cancel-curate-kb" class="btn-secondary">ยกเลิก</button>
+          <button type="submit" id="submit-curate-kb" class="primary">📥 ยืนยันบันทึกเข้าคลังความรู้</button>
+        </div>
+      </form>
+    `;
+    document.body.appendChild(modal);
+    $("#close-curate-kb").addEventListener("click", () => (modal.hidden = true));
+    $("#cancel-curate-kb").addEventListener("click", () => (modal.hidden = true));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.hidden = true;
+    });
+
+    $("#form-curate-kb").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("#submit-curate-kb");
+      const title = $("#curate-title").value.trim();
+      const source_url = $("#curate-source-url").value.trim();
+      const retrieved_date = $("#curate-date").value.trim();
+      const content = $("#curate-content").value.trim();
+      if (!source_url || !retrieved_date || !content) {
+        uiAlert("กรุณากรอกแหล่งที่มา วันที่ได้มา และเนื้อหาให้ครบถ้วน", "ข้อมูลไม่ครบ");
+        return;
+      }
+      btn.disabled = true;
+      const origTxt = btn.textContent;
+      btn.textContent = "กำลังบันทึกและสร้างเวกเตอร์...";
+      try {
+        const res = await api("POST", "/knowledge/from-curated-text", {
+          title,
+          question: modal.dataset.questionText || title,
+          content,
+          source_url,
+          retrieved_date,
+        });
+        modal.hidden = true;
+        api("GET", "/knowledge")
+          .then((k) => (kbDocsCache = k.documents || []))
+          .catch(() => {});
+        await uiAlert(
+          `บันทึกเอกสาร "${res.filename}" เข้าคลังความรู้และส่งทำดัชนีค้นหาเรียบร้อยแล้วครับ`,
+          "บันทึกสำเร็จ ✓"
+        );
+      } catch (err) {
+        uiAlert(err.message, "บันทึกเข้าคลังความรู้ไม่สำเร็จ");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
+    });
+  }
+
+  // เติมค่าเริ่มต้นจากคำถาม คำตอบ และ URL ใน Citations อัตโนมัติ
+  const arr = Array.isArray(sources) ? sources : [];
+  const firstUrl =
+    arr.map((s) => s && (s.url || s.source_url)).find((u) => u && /^https?:\/\//i.test(u)) ||
+    (answerText.match(/https?:\/\/[^\s\])"'>]+/) || [""])[0];
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  modal.dataset.questionText = questionText || "";
+  $("#curate-title").value = (questionText || "ข้อมูลคัดกรองจากเว็บ").slice(0, 120);
+  $("#curate-source-url").value = firstUrl || "";
+  $("#curate-date").value = todayIso;
+  $("#curate-content").value = answerText || "";
+  modal.hidden = false;
+}

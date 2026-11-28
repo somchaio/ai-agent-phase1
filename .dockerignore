@@ -8,6 +8,9 @@ __pycache__/
 .env.*
 *.tar
 *.tar.gz
+*.db
+*.sqlite
+*.sqlite3
 probe*.txt
 
 # บล็อกข้อมูลทั้งหมดใน data/ ยกเว้นโฟลเดอร์โมเดล OpenThai2.1-OCR-Text

@@ -120,6 +120,13 @@ DATA_API_PROMPT = """
 ASK_WEB_MARK = "[[ASK_WEB]]"
 NOT_FOUND_TEXT = "ไม่พบข้อมูลดังกล่าวในเอกสาร"
 ASK_WEB_QUESTION = "ต้องการให้ค้นจากอินเทอร์เน็ตไหมครับ?"
+NO_WEB_SEARCH_REPLY = (
+    "ไม่พบข้อมูลดังกล่าวในคลังความรู้ของหน่วยงานครับ "
+    "คุณสามารถกดปุ่ม 👎 ใต้คำตอบนี้เพื่อแจ้งหัวข้อที่ต้องการให้ผู้ดูแลคลังความรู้เพิ่มเติมข้อมูลได้ครับ"
+)
+NO_WEB_FEEDBACK_HINT = (
+    "คุณสามารถกดปุ่ม 👎 ใต้คำตอบนี้เพื่อแจ้งหัวข้อที่ต้องการให้ผู้ดูแลคลังความรู้เพิ่มเติมข้อมูลได้ครับ"
+)
 WEB_YES = {"ค้นเว็บ", "ค้นเลย", "ค้น", "เอา", "ตกลง", "ใช่", "ok", "yes"}
 WEB_NO = {"ไม่ต้อง", "ไม่", "ไม่เอา", "no"}
 
@@ -326,6 +333,7 @@ def extract_citations_from_turn(messages_slice: list, answer_text: str = "") -> 
         ASK_WEB_MARK in answer_text
         or NOT_FOUND_TEXT in answer_text
         or ASK_WEB_QUESTION in answer_text
+        or NO_WEB_FEEDBACK_HINT in answer_text
         or "ไม่มีฟังก์ชันค้นหา" in answer_text
     ):
         return []
@@ -448,7 +456,8 @@ class State(MessagesState):
     plan: list[dict]
     step: int
     turn_start: int
-    pending_web: str  # คำถามที่รอผู้ใช้ยืนยันว่าจะค้นเว็บไหม ("" = ไม่มี)
+    pending_web: str     # คำถามที่รอผู้ใช้ยืนยันว่าจะค้นเว็บไหม ("" = ไม่มี)
+    can_web_search: bool # สิทธิ์ค้นเว็บภายนอก (True สำหรับ Admin/Editor และ External API, False สำหรับ User ทั่วไป)
 
 def _to_text(content) -> str:
     """บางโมเดล (เช่น Gemini) คืน content เป็นรายการ block ให้รวมเฉพาะส่วนข้อความ"""
@@ -521,9 +530,20 @@ def _make_router(llm):
         reply_norm = _normalize_reply(user_text)
         user_explicit_web = bool(EXPLICIT_WEB_PATTERNS.search(user_text))
         pending = state.get("pending_web") or ""
+        can_web = bool(state.get("can_web_search", True))
+
+        # 0. หากผู้ใช้ไม่มีสิทธิ์ค้นเว็บภายนอก (role == 'user') และพิมพ์สั่งค้นเว็บตรงๆ ให้บล็อกอย่างสุภาพ
+        if not can_web and (user_explicit_web or (pending and reply_norm in WEB_YES)):
+            return {
+                "messages": [AIMessage(content=NO_WEB_SEARCH_REPLY)],
+                "plan": [],
+                "step": 0,
+                "turn_start": start,
+                "pending_web": "",
+            }
 
         # 1. ถ้ามีคำถามค้างรอผู้ใช้ยืนยันว่าจะค้นเว็บหรือไม่ (หรือผู้ใช้พิมพ์สั่งค้นเว็บต่อเนื่อง)
-        if pending:
+        if pending and can_web:
             if reply_norm in WEB_YES or user_explicit_web:
                 clean_task = re.sub(r"^กรุณาค้นหาข้อมูลจากอินเทอร์เน็ตสำหรับคำถามนี้:\s*", "", user_text).strip()
                 # ถ้าผู้ใช้พิมพ์สั้นๆ เช่น "ค้นจากเว็บให้หน่อย" ให้ใช้คำถามเดิมใน pending ไปค้นเว็บ
@@ -548,8 +568,8 @@ def _make_router(llm):
                     "pending_web": "",
                 }
 
-        # 2. ถ้าผู้ใช้พิมพ์สั่งค้นเว็บเป็นคำถามต่อเนื่อง เช่น "ค้นจากเว็บให้หน่อย" (แม้ไม่มี pending หรือเคยกดไม่ค้นไปแล้ว)
-        if user_explicit_web:
+        # 2. ถ้าผู้ใช้พิมพ์สั่งค้นเว็บเป็นคำถามต่อเนื่อง เช่น "ค้นจากเว็บให้หน่อย" (เฉพาะผู้มีสิทธิ์ค้นเว็บ)
+        if user_explicit_web and can_web:
             clean_task = re.sub(r"^กรุณาค้นหาข้อมูลจากอินเทอร์เน็ตสำหรับคำถามนี้:\s*", "", user_text).strip()
             if len(clean_task) < 28:
                 clean_task = _previous_user_question(messages) or clean_task
@@ -575,7 +595,7 @@ def _make_router(llm):
         seen_agents = set()
         for item in plan:
             ag = item["agent"]
-            if ag == "research" and not user_explicit_web:
+            if ag == "research" and (not user_explicit_web or not can_web):
                 ag = "knowledge"
             elif ag == "general" and not is_pure_general and len(plan) == 1:
                 ag = "knowledge"
@@ -649,6 +669,7 @@ def _make_worker(agent, ask_web: bool = False, extra_context_fn=None):
 
         if ask_web and new and new[-1].type == "ai":
             text = _to_text(new[-1].content)
+            can_web = bool(state.get("can_web_search", True))
             # ตรวจจับทั้งสัญลักษณ์ [[ASK_WEB]] และกรณี LLM ตอบว่าไม่พบข้อมูลในเอกสารด้วยสำนวนต่างๆ
             is_not_found = (
                 ASK_WEB_MARK in text
@@ -657,10 +678,16 @@ def _make_worker(agent, ask_web: bool = False, extra_context_fn=None):
             )
             if is_not_found:
                 text = text.replace(ASK_WEB_MARK, "").rstrip()
-                if ASK_WEB_QUESTION not in text:
-                    text += f"\n\n{ASK_WEB_QUESTION}"
-                update["messages"] = new[:-1] + [AIMessage(content=text)]
-                update["pending_web"] = task["task"]
+                if can_web:
+                    if ASK_WEB_QUESTION not in text:
+                        text += f"\n\n{ASK_WEB_QUESTION}"
+                    update["messages"] = new[:-1] + [AIMessage(content=text)]
+                    update["pending_web"] = task["task"]
+                else:
+                    if NO_WEB_FEEDBACK_HINT not in text:
+                        text += f"\n\n{NO_WEB_FEEDBACK_HINT}"
+                    update["messages"] = new[:-1] + [AIMessage(content=text)]
+                    update["pending_web"] = ""
         return update
     return run
 
@@ -747,16 +774,26 @@ class AgentRunner:
             self._meta.execute("DELETE FROM session_activity WHERE thread_id = ?", (session_id,))
             self._meta.commit()
 
-    def chat(self, message: str, session_id: str = "default", allow_web: bool = False) -> ChatResult:
+    def chat(
+        self,
+        message: str,
+        session_id: str = "default",
+        allow_web: bool = False,
+        can_web_search: bool = True,
+    ) -> ChatResult:
         self._touch(session_id)
+        effective_allow_web = bool(allow_web and can_web_search)
         effective_msg = (
             f"กรุณาค้นหาข้อมูลจากอินเทอร์เน็ตสำหรับคำถามนี้: {message}"
-            if allow_web and _normalize_reply(message) not in WEB_YES
+            if effective_allow_web and _normalize_reply(message) not in WEB_YES
             else message
         )
         with self._lock_for(session_id):
             result = self._graph.invoke(
-                {"messages": [{"role": "user", "content": effective_msg}]},
+                {
+                    "messages": [{"role": "user", "content": effective_msg}],
+                    "can_web_search": bool(can_web_search),
+                },
                 config={"configurable": {"thread_id": session_id}},
             )
         messages = result["messages"]
@@ -774,7 +811,7 @@ class AgentRunner:
             agent=agent_chain,
             route=route,
             tools_used=tools_used,
-            ask_web=bool(result.get("pending_web")),
+            ask_web=bool(result.get("pending_web")) and bool(can_web_search),
             sources=sources,
         )
 
@@ -784,6 +821,7 @@ class AgentRunner:
         session_id: str = "default",
         allow_web: bool = False,
         cancel_event: threading.Event | None = None,
+        can_web_search: bool = True,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """
         รันกราฟใน worker thread (ปลอดภัยกับ SqliteSaver แบบ sync 100%)
@@ -793,9 +831,10 @@ class AgentRunner:
         q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         stop_ev = cancel_event or threading.Event()
 
+        effective_allow_web = bool(allow_web and can_web_search)
         effective_msg = (
             f"กรุณาค้นหาข้อมูลจากอินเทอร์เน็ตสำหรับคำถามนี้: {message}"
-            if allow_web and _normalize_reply(message) not in WEB_YES
+            if effective_allow_web and _normalize_reply(message) not in WEB_YES
             else message
         )
 
@@ -809,7 +848,10 @@ class AgentRunner:
                 with self._lock_for(session_id):
                     _put({"type": "status", "message": NODE_STATUS_LABELS["router"]})
                     for chunk in self._graph.stream(
-                        {"messages": [{"role": "user", "content": effective_msg}]},
+                        {
+                            "messages": [{"role": "user", "content": effective_msg}],
+                            "can_web_search": bool(can_web_search),
+                        },
                         config=config,
                         stream_mode="updates",
                     ):
@@ -847,7 +889,7 @@ class AgentRunner:
                     agent_chain = " → ".join(p["agent"] for p in (values.get("plan") or []))
                     sources = extract_citations_from_turn(turn_slice, answer_text)
                     route = map_ui_route(agent_chain, tools_used)
-                    ask_web_flag = bool(values.get("pending_web"))
+                    ask_web_flag = bool(values.get("pending_web")) and bool(can_web_search)
 
                     _put(
                         {

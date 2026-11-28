@@ -112,7 +112,7 @@
           </div>
 
           <div id="kb-readonly-banner" class="kb-readonly-note" hidden>
-            🔒 บัญชีผู้ใช้งานทั่วไป (User) สามารถค้นหาและเรียกดูรายการเอกสารในคลังความรู้กลางได้เท่านั้น เฉพาะผู้ดูแลระบบ (Admin) จึงจะอัปโหลดหรือลบเอกสารได้
+            🔒 บัญชีผู้ใช้งานทั่วไป (User) สามารถค้นหาและเรียกดูรายการเอกสารในคลังความรู้กลางได้เท่านั้น เฉพาะผู้ดูแลระบบ (Admin) และผู้ดูแลคลังความรู้ (Knowledge Editor) จึงจะอัปโหลดหรือลบเอกสารได้
           </div>
 
           <div class="kb-table-wrap">
@@ -435,8 +435,8 @@
             </div>
           </form>
 
-          <div class="kb-card">
-            <div class="kb-card-title">4. กำหนดคอลัมน์ข้อความบรรยายของตาราง (Excel / CSV)</div>
+          <div id="st-tables-card" class="kb-card">
+            <div id="st-tables-card-title" class="kb-card-title">4. การจัดการคอลัมน์ไฟล์ตารางและคำอธิบาย Data Dictionary (Excel / CSV)</div>
             <div id="st-tables-list" class="st-tables-list"></div>
           </div>
         </section>
@@ -458,10 +458,10 @@
               </div>
               <div class="conn-row">
                 <div>
-                  <div class="conn-url">จำกัดสิทธิ์อัปโหลดและลบคลังเอกสารกลางเฉพาะ Admin</div>
-                  <div class="conn-meta">เมื่อเปิด บัญชีระดับ User จะค้นหาและถามตอบจากเอกสารได้ แต่ไม่สามารถอัปโหลดไฟล์ใหม่หรือลบเอกสารกลางได้</div>
+                  <div class="conn-url">จำกัดสิทธิ์อัปโหลดและลบคลังเอกสารกลางเฉพาะ Admin และ Knowledge Editor</div>
+                  <div class="conn-meta">เมื่อเปิด บัญชีระดับ User จะถามตอบจากคลังความรู้ได้เท่านั้น (ไม่เปิดค้นเว็บภายนอกและไม่อัปโหลด/ลบเอกสารกลาง)</div>
                 </div>
-                <label class="switch" title="จำกัดสิทธิ์อัปโหลด/ลบคลังเอกสารกลางเฉพาะ Admin">
+                <label class="switch" title="จำกัดสิทธิ์อัปโหลด/ลบคลังเอกสารกลางเฉพาะ Admin และ Knowledge Editor">
                   <input type="checkbox" id="chk-kb-admin-only" checked>
                   <span class="slider"></span>
                 </label>
@@ -492,7 +492,7 @@
               <tbody id="users-rows"></tbody>
             </table>
           </div>
-          <div class="meta">ⓘ คลิกที่ป้าย Role (Admin / User) เพื่อสลับสิทธิ์อย่างรวดเร็ว หรือกดปุ่ม ✎ เพื่อแก้ไขข้อมูลและรหัสผ่าน</div>
+          <div class="meta">ⓘ คลิกที่ป้าย Role (User → Knowledge Editor → Admin) เพื่อสลับสิทธิ์ 3 ระดับอย่างรวดเร็ว หรือกดปุ่ม ✎ เพื่อแก้ไขข้อมูลและรหัสผ่าน</div>
         </section>
       </div>
     </main>
@@ -563,10 +563,11 @@
       </div>
 
       <div class="st-row">
-        <label for="edit-user-role">Role</label>
+        <label for="edit-user-role">Role (ระดับสิทธิ์การใช้งาน)</label>
         <select id="edit-user-role">
-          <option value="user">User</option>
-          <option value="admin">Admin</option>
+          <option value="user">User — ผู้ใช้งานทั่วไป (ถามตอบคลังความรู้ภายใน)</option>
+          <option value="editor">Knowledge Editor — ผู้ดูแลคลังความรู้ &amp; ตรวจคำตอบ QA</option>
+          <option value="admin">Admin — ผู้ดูแลระบบทั้งหมด</option>
         </select>
       </div>
       <div class="st-row">
