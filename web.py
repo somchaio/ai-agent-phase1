@@ -20,15 +20,18 @@ from pydantic import BaseModel, Field
 
 from db import (
     db,
+    delete_api_connection,
     delete_doc_from_fts,
     email_exists,
     ensure_phase2_columns,
     get_admin_notification_emails,
+    get_api_connection,
     get_extended_settings,
     index_chunks_to_fts,
     normalize_user_role,
     save_extended_settings,
     send_system_email,
+    upsert_api_connection,
 )
 from extract import ALLOWED, OLD_OFFICE, ExtractError
 from knowledge import UploadTooLarge, clean_filename
@@ -1482,6 +1485,7 @@ class SettingsUpdateRequest(BaseModel):
     openrouter_model: str = "openai/gpt-4o-mini"
     custom_base_url: str = "http://localhost:11434/v1"
     custom_model: str = "gpt-4o-mini"
+    dynamic_llm_model: str | None = None
     temperature: float = 0.1
     embedding_provider: str = "huggingface"
     hf_embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -1489,6 +1493,7 @@ class SettingsUpdateRequest(BaseModel):
     matcha_embedding_model: str = "Qwen3-Embedding-4B"
     openrouter_embedding_model: str = "openai/text-embedding-3-small"
     custom_embedding_model: str = "bge-m3"
+    dynamic_embedding_model: str | None = None
     chunk_size: int = 500
     chunk_overlap: int = 50
     top_k: int = 4
@@ -1636,12 +1641,14 @@ class ConnectionTestRequest(BaseModel):
     gemini_model: str | None = None
     custom_base_url: str | None = None
     custom_model: str | None = None
+    dynamic_llm_model: str | None = None
     embedding_provider: str | None = None
     hf_embedding_model: str | None = None
     matcha_embedding_model: str | None = None
     openrouter_embedding_model: str | None = None
     gemini_embedding_model: str | None = None
     custom_embedding_model: str | None = None
+    dynamic_embedding_model: str | None = None
     ocr_provider: str | None = None
     ocr_vision_model: str | None = None
 
@@ -1735,10 +1742,7 @@ def settings_add_connection(
     request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
-    ext = get_extended_settings()
-    custom_list = list(ext.get("custom_connections") or [])
+    require_admin(user)
     new_id = "gw_" + uuid.uuid4().hex[:8]
     default_api_type = {
         "llm": "OpenAI-Compatible LLM Gateway",
@@ -1746,20 +1750,17 @@ def settings_add_connection(
         "web_search": "Web Search / Crawling API",
         "data_api": f"Data API (GET Header: {body.auth_header or 'api-key'})",
     }.get(body.category, body.api_type.strip())
-    custom_list.append(
-        {
-            "id": new_id,
-            "name": body.name.strip(),
-            "url": body.url.strip(),
-            "api_key": body.api_key.strip(),
-            "api_type": default_api_type,
-            "category": body.category,
-            "default_model": body.default_model.strip(),
-            "auth_header": body.auth_header.strip(),
-            "resource_id": body.resource_id.strip(),
-        }
+    upsert_api_connection(
+        new_id,
+        name=body.name.strip(),
+        category=body.category,
+        url=body.url.strip(),
+        api_key=body.api_key.strip(),
+        api_type=default_api_type,
+        default_model=body.default_model.strip(),
+        auth_header=body.auth_header.strip(),
+        resource_id=body.resource_id.strip(),
     )
-    save_extended_settings({"custom_connections": custom_list})
     view = request.app.state.kb.get_settings_view()
     return {**view, **_safe_ext_view()}
 
@@ -1819,11 +1820,29 @@ def settings_delete_connection(
     request: Request,
     user: dict = Depends(current_user),
 ) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail="เฉพาะผู้ดูแลระบบเท่านั้น")
-    ext = get_extended_settings()
-    custom_list = [c for c in (ext.get("custom_connections") or []) if c.get("id") != conn_id]
-    save_extended_settings({"custom_connections": custom_list})
+    require_admin(user)
+    clean_id = (conn_id or "").strip().lower()
+    target = get_api_connection(clean_id, include_secret=False)
+    if not target:
+        raise HTTPException(status_code=404, detail="ไม่พบรายการเชื่อมต่อนี้")
+
+    active_llm = (get_env("LLM_PROVIDER", "groq") or "groq").strip().lower()
+    active_emb = (get_env("EMBEDDING_PROVIDER", "huggingface") or "huggingface").strip().lower()
+    active_emb_base = active_emb[4:] if active_emb.startswith("emb_") else active_emb
+    clean_base = clean_id[4:] if clean_id.startswith("emb_") else clean_id
+
+    if target.get("category") == "llm" and clean_id == active_llm:
+        raise HTTPException(
+            status_code=409,
+            detail=f"ไม่สามารถลบ '{target['name']}' ได้ เนื่องจากกำลังถูกตั้งเป็น Active LLM Provider หลักอยู่ในขณะนี้ กรุณาสลับไปใช้ผู้ให้บริการอื่นในแท็บ Models ก่อนลบ",
+        )
+    if target.get("category") == "embedding" and (clean_id == active_emb or clean_base == active_emb_base):
+        raise HTTPException(
+            status_code=409,
+            detail=f"ไม่สามารถลบ '{target['name']}' ได้ เนื่องจากกำลังถูกตั้งเป็น Embedding Provider หลักอยู่ในขณะนี้ กรุณาสลับไปใช้ตัวอื่นในแท็บ Models ก่อนลบ",
+        )
+
+    delete_api_connection(clean_id)
     view = request.app.state.kb.get_settings_view()
     return {**view, **_safe_ext_view()}
 

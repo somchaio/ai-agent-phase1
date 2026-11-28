@@ -19,10 +19,12 @@ from db import (
     db,
     delete_doc_from_fts,
     ensure_phase2_columns,
-    get_extended_settings,
+    ensure_seeded_api_connections,
+    get_api_connection,
     index_chunks_to_fts,
+    list_api_connections,
     normalize_broken_thai_pdf_text,
-    save_extended_settings,
+    upsert_api_connection,
 )
 from extract import TABLE_EXTS, ExtractError, extract_tables, extract_text, sniff
 from providers import embedding_id, get_embeddings, get_env
@@ -950,18 +952,26 @@ class KnowledgeBase:
     # ---------- ตั้งค่าระบบ (โมเดล / Embedding / OCR / Connections / Tavily / ตาราง) ----------
     def load_saved_settings(self) -> dict:
         from providers import set_runtime_overrides
+        ensure_seeded_api_connections()
         with db() as c:
             row = c.execute("SELECT value FROM app_meta WHERE key = 'app_settings'").fetchone()
-        if not row or not row["value"]:
-            return {}
-        try:
-            saved = json.loads(row["value"])
-        except json.JSONDecodeError:
-            return {}
-        env_dict = saved.get("env", {})
-        set_runtime_overrides(env_dict)
-        if env_dict.get("TAVILY_API_KEY"):
+        saved = {}
+        if row and row["value"]:
+            try:
+                saved = json.loads(row["value"])
+            except json.JSONDecodeError:
+                saved = {}
+        env_dict = dict(saved.get("env", {}))
+
+        # ซิงค์คีย์ Tavily จากตาราง api_connections เข้า os.environ เพื่อให้ web_search tool ใช้งานได้เสมอ
+        tav_conn = get_api_connection("tavily", include_secret=True)
+        if tav_conn and tav_conn.get("api_key"):
+            os.environ["TAVILY_API_KEY"] = str(tav_conn["api_key"])
+            env_dict.setdefault("TAVILY_API_KEY", str(tav_conn["api_key"]))
+        elif env_dict.get("TAVILY_API_KEY"):
             os.environ["TAVILY_API_KEY"] = str(env_dict["TAVILY_API_KEY"])
+
+        set_runtime_overrides(env_dict)
         if "chunk_size" in saved:
             self.chunk_size = int(saved["chunk_size"])
         if "chunk_overlap" in saved:
@@ -977,98 +987,66 @@ class KnowledgeBase:
         return val[:4] + "•" * 16 + val[-3:]
 
     def get_settings_view(self) -> dict:
-        from providers import EMBEDDING_PROVIDERS, LLM_PROVIDERS, embedding_id, get_env, list_matcha_models
+        from providers import (
+            embedding_id,
+            get_env,
+            list_dynamic_provider_ids,
+            list_matcha_models,
+        )
         active_tag = self._tag or embedding_id()
         expected_key = f"{embedding_id()}|{self.chunk_size}|{self.chunk_overlap}"
         expected_col = "kb_" + hashlib.sha256(expected_key.encode()).hexdigest()[:12]
         current_col = self._col.name if self._col is not None else expected_col
 
-        connections = [
-            {
-                "id": "matcha",
-                "name": "Matcha (NT AI Gateway)",
-                "url": get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1") or "",
-                "has_key": bool(get_env("MATCHA_API_KEY", "")),
-                "masked_key": self._mask_key(get_env("MATCHA_API_KEY", "")),
-                "api_type": "Chat Completions / Embeddings / Vision OCR",
-                "category": "llm",
-            },
-            {
-                "id": "openrouter",
-                "name": "OpenRouter API",
-                "url": get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1") or "",
-                "has_key": bool(get_env("OPENROUTER_API_KEY", "")),
-                "masked_key": self._mask_key(get_env("OPENROUTER_API_KEY", "")),
-                "api_type": "Chat Completions / Embeddings",
-                "category": "llm",
-            },
-            {
-                "id": "groq",
-                "name": "Groq Cloud API",
-                "url": "https://api.groq.com/openai/v1",
-                "has_key": bool(get_env("GROQ_API_KEY", "")),
-                "masked_key": self._mask_key(get_env("GROQ_API_KEY", "")),
-                "api_type": "Chat Completions",
-                "category": "llm",
-            },
-            {
-                "id": "gemini",
-                "name": "Google Gemini API",
-                "url": "https://generativelanguage.googleapis.com",
-                "has_key": bool(get_env("GOOGLE_API_KEY", "")),
-                "masked_key": self._mask_key(get_env("GOOGLE_API_KEY", "")),
-                "api_type": "Chat / Embeddings",
-                "category": "llm",
-            },
-            {
-                "id": "custom",
-                "name": "Custom / Ollama API Gateway",
-                "url": get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1") or "",
-                "has_key": bool(get_env("CUSTOM_API_KEY", "")),
-                "masked_key": self._mask_key(get_env("CUSTOM_API_KEY", "")),
-                "api_type": "OpenAI-Compatible",
-                "category": "llm",
-            },
-            {
-                "id": "tavily",
-                "name": "Tavily Web Search & Crawling API",
-                "url": get_env("TAVILY_BASE_URL", "https://api.tavily.com") or "https://api.tavily.com",
-                "has_key": bool(get_env("TAVILY_API_KEY", "")),
-                "masked_key": self._mask_key(get_env("TAVILY_API_KEY", "")),
-                "api_type": "Web Search / Crawling",
-                "category": "web_search",
-            },
-        ]
+        connections = list_api_connections(include_secret=False)
+        llm_provider_options = []
+        embedding_provider_options = []
+        for c_item in connections:
+            cid = str(c_item.get("id") or "").strip().lower()
+            cat = str(c_item.get("category") or "").strip().lower()
+            if cat == "llm":
+                llm_provider_options.append(
+                    {
+                        "id": cid,
+                        "label": f"{cid} — {c_item.get('name') or cid}",
+                        "default_model": c_item.get("default_model") or "",
+                        "url": c_item.get("url") or "",
+                    }
+                )
+            elif cat == "embedding":
+                opt_id = cid[4:] if cid in ("emb_huggingface", "emb_matcha", "emb_openrouter", "emb_gemini", "emb_custom") else cid
+                embedding_provider_options.append(
+                    {
+                        "id": opt_id,
+                        "conn_id": cid,
+                        "label": f"{opt_id} — {c_item.get('name') or opt_id}",
+                        "default_model": c_item.get("default_model") or "",
+                        "url": c_item.get("url") or "",
+                    }
+                )
 
-        ext_cfg = get_extended_settings()
-        for cg in ext_cfg.get("custom_connections") or []:
-            raw_k = cg.get("api_key", "")
-            connections.append(
-                {
-                    "id": cg["id"],
-                    "name": cg["name"],
-                    "url": cg.get("url", ""),
-                    "default_model": cg.get("default_model", ""),
-                    "has_key": bool(raw_k),
-                    "masked_key": self._mask_key(raw_k),
-                    "api_type": cg.get("api_type", "OpenAI-Compatible Gateway"),
-                    "category": cg.get("category", "llm"),
-                    "is_custom_added": True,
-                }
-            )
+        dyn_llm_ids = list_dynamic_provider_ids("llm")
+        dyn_emb_ids = list_dynamic_provider_ids("embedding")
+        cur_llm = (get_env("LLM_PROVIDER", "groq") or "groq").lower()
+        cur_emb = (get_env("EMBEDDING_PROVIDER", "huggingface") or "huggingface").lower()
+        cur_dyn_llm_conn = get_api_connection(cur_llm, include_secret=False)
+        cur_dyn_emb_conn = get_api_connection(cur_emb, include_secret=False) or get_api_connection(f"emb_{cur_emb}", include_secret=False)
 
         return {
-            "llm_provider": (get_env("LLM_PROVIDER", "groq") or "groq").lower(),
-            "llm_providers": LLM_PROVIDERS,
+            "llm_provider": cur_llm,
+            "llm_providers": dyn_llm_ids,
+            "llm_provider_options": llm_provider_options,
             "groq_model": get_env("GROQ_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b",
             "gemini_model": get_env("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash",
             "matcha_model": get_env("MATCHA_MODEL", "gpt-4o-mini") or "gpt-4o-mini",
             "openrouter_model": get_env("OPENROUTER_MODEL", "openai/gpt-4o-mini") or "openai/gpt-4o-mini",
             "custom_base_url": get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1") or "http://localhost:11434/v1",
             "custom_model": get_env("CUSTOM_MODEL", "gpt-4o-mini") or "gpt-4o-mini",
+            "dynamic_llm_model": get_env("DYNAMIC_LLM_MODEL", "") or (cur_dyn_llm_conn.get("default_model", "") if cur_dyn_llm_conn else ""),
             "temperature": float(get_env("TEMPERATURE", "0.1") or 0.1),
-            "embedding_provider": (get_env("EMBEDDING_PROVIDER", "huggingface") or "huggingface").lower(),
-            "embedding_providers": EMBEDDING_PROVIDERS,
+            "embedding_provider": cur_emb,
+            "embedding_providers": dyn_emb_ids,
+            "embedding_provider_options": embedding_provider_options,
             "hf_embedding_model": get_env(
                 "HF_EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
             ),
@@ -1076,6 +1054,7 @@ class KnowledgeBase:
             "matcha_embedding_model": get_env("MATCHA_EMBEDDING_MODEL", "Qwen3-Embedding-4B"),
             "openrouter_embedding_model": get_env("OPENROUTER_EMBEDDING_MODEL", "openai/text-embedding-3-small"),
             "custom_embedding_model": get_env("CUSTOM_EMBEDDING_MODEL", "bge-m3"),
+            "dynamic_embedding_model": get_env("DYNAMIC_EMBEDDING_MODEL", "") or (cur_dyn_emb_conn.get("default_model", "") if cur_dyn_emb_conn else ""),
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
             "top_k": self.k,
@@ -1099,26 +1078,50 @@ class KnowledgeBase:
         api_key: str | None,
         name: str | None = None,
         default_model: str | None = None,
+        auth_header: str | None = None,
+        resource_id: str | None = None,
     ) -> dict:
         from providers import get_runtime_overrides, set_runtime_overrides
         cid = conn_id.strip().lower()
-        url_key_map = {
-            "matcha": ("MATCHA_BASE_URL", "MATCHA_API_KEY"),
-            "openrouter": ("OPENROUTER_BASE_URL", "OPENROUTER_API_KEY"),
-            "groq": (None, "GROQ_API_KEY"),
-            "gemini": (None, "GOOGLE_API_KEY"),
-            "custom": ("CUSTOM_BASE_URL", "CUSTOM_API_KEY"),
-            "tavily": ("TAVILY_BASE_URL", "TAVILY_API_KEY"),
-        }
+        existing = get_api_connection(cid, include_secret=True)
+        if not existing:
+            raise ValueError(f"ไม่พบการเชื่อมต่อรหัส: {cid}")
 
-        if cid in url_key_map:
-            url_env, key_env = url_key_map[cid]
+        upsert_api_connection(
+            cid,
+            name=name,
+            url=url,
+            api_key=api_key,
+            default_model=default_model,
+            auth_header=auth_header,
+            resource_id=resource_id,
+        )
+
+        # ซิงค์กับ Runtime Overrides ด้วยกรณีเป็นรหัสมาตรฐานเพื่อให้ทุกโมดูลเห็นค่าใหม่ตรงกันทันที
+        base_cid = cid[4:] if cid.startswith("emb_") else cid
+        url_key_map = {
+            "matcha": ("MATCHA_BASE_URL", "MATCHA_API_KEY", "MATCHA_EMBEDDING_MODEL" if cid.startswith("emb_") else "MATCHA_MODEL"),
+            "openrouter": ("OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "OPENROUTER_EMBEDDING_MODEL" if cid.startswith("emb_") else "OPENROUTER_MODEL"),
+            "groq": (None, "GROQ_API_KEY", "GROQ_MODEL"),
+            "gemini": (None, "GOOGLE_API_KEY", "GEMINI_EMBEDDING_MODEL" if cid.startswith("emb_") else "GEMINI_MODEL"),
+            "custom": ("CUSTOM_BASE_URL", "CUSTOM_API_KEY", "CUSTOM_EMBEDDING_MODEL" if cid.startswith("emb_") else "CUSTOM_MODEL"),
+            "huggingface": (None, None, "HF_EMBEDDING_MODEL"),
+            "tavily": ("TAVILY_BASE_URL", "TAVILY_API_KEY", None),
+            "datagoth": ("DATAGOTH_BASE_URL", "DATAGOTH_API_KEY", None),
+        }
+        if base_cid in url_key_map:
+            url_env, key_env, model_env = url_key_map[base_cid]
             updates = {}
             if url_env and url and url.strip():
                 updates[url_env] = url.strip()
             if key_env and api_key is not None and api_key.strip() and "•" not in api_key:
                 updates[key_env] = api_key.strip()
                 os.environ[key_env] = api_key.strip()
+            if model_env and default_model is not None and default_model.strip():
+                updates[model_env] = default_model.strip()
+            if base_cid == "datagoth" and resource_id is not None and resource_id.strip():
+                updates["DATAGOTH_RESOURCE_ID"] = resource_id.strip()
+                os.environ["DATAGOTH_RESOURCE_ID"] = resource_id.strip()
             if updates:
                 set_runtime_overrides(updates)
                 saved = {
@@ -1132,28 +1135,10 @@ class KnowledgeBase:
                         "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('app_settings', ?)",
                         (json.dumps(saved, ensure_ascii=False),),
                     )
-            return self.get_settings_view()
 
-        ext = get_extended_settings()
-        custom_list = list(ext.get("custom_connections") or [])
-        found = False
-        for item in custom_list:
-            if item.get("id") == cid:
-                if name and name.strip():
-                    item["name"] = name.strip()
-                if url and url.strip():
-                    item["url"] = url.strip()
-                if default_model is not None:
-                    item["default_model"] = default_model.strip()
-                if api_key and api_key.strip() and "•" not in api_key:
-                    item["api_key"] = api_key.strip()
-                    if item.get("category") != "web_search":
-                        set_runtime_overrides({"CUSTOM_API_KEY": api_key.strip()})
-                found = True
-                break
-        if not found:
-            raise ValueError(f"ไม่รู้จัก Connection: {cid}")
-        save_extended_settings({"custom_connections": custom_list})
+        # หากแก้ URL/Model ของ Embedding ที่กำลังใช้งานอยู่ ให้รีเซ็ต instance เพื่อให้โหลดค่าใหม่ทันที
+        with self._lock:
+            self._emb = None
         return self.get_settings_view()
 
     def update_settings(self, payload: dict) -> dict:
@@ -1162,6 +1147,7 @@ class KnowledgeBase:
             LLM_PROVIDERS,
             embedding_id,
             get_runtime_overrides,
+            list_dynamic_provider_ids,
             set_runtime_overrides,
         )
 
@@ -1175,11 +1161,15 @@ class KnowledgeBase:
         if top_k < 1 or top_k > 20:
             raise ValueError("top_k ต้องอยู่ระหว่าง 1 ถึง 20")
 
-        llm_prov = str(payload.get("llm_provider", "groq")).lower()
-        if llm_prov not in LLM_PROVIDERS:
+        valid_llms = set(LLM_PROVIDERS) | set(list_dynamic_provider_ids("llm"))
+        llm_prov = str(payload.get("llm_provider", "groq")).strip().lower()
+        if llm_prov not in valid_llms and not get_api_connection(llm_prov):
             raise ValueError(f"ไม่รู้จัก LLM provider: {llm_prov}")
-        emb_prov = str(payload.get("embedding_provider", "huggingface")).lower()
-        if emb_prov not in EMBEDDING_PROVIDERS:
+
+        valid_embs = set(EMBEDDING_PROVIDERS) | set(list_dynamic_provider_ids("embedding"))
+        emb_prov = str(payload.get("embedding_provider", "huggingface")).strip().lower()
+        base_emb = emb_prov[4:] if emb_prov.startswith("emb_") else emb_prov
+        if emb_prov not in valid_embs and base_emb not in valid_embs and not get_api_connection(emb_prov):
             raise ValueError(f"ไม่รู้จัก Embedding provider: {emb_prov}")
 
         dist = float(payload.get("kb_max_distance", _max_distance()))
@@ -1192,6 +1182,14 @@ class KnowledgeBase:
 
         old_key = f"{embedding_id()}|{self.chunk_size}|{self.chunk_overlap}"
 
+        dyn_llm_model = payload.get("dynamic_llm_model")
+        if dyn_llm_model and llm_prov not in ("groq", "gemini", "matcha", "openrouter", "custom"):
+            upsert_api_connection(llm_prov, default_model=str(dyn_llm_model).strip())
+
+        dyn_emb_model = payload.get("dynamic_embedding_model")
+        if dyn_emb_model and base_emb not in ("huggingface", "gemini", "matcha", "openrouter", "custom"):
+            upsert_api_connection(emb_prov, default_model=str(dyn_emb_model).strip())
+
         env_map = {
             "LLM_PROVIDER": llm_prov,
             "GROQ_MODEL": payload.get("groq_model"),
@@ -1200,13 +1198,15 @@ class KnowledgeBase:
             "OPENROUTER_MODEL": payload.get("openrouter_model"),
             "CUSTOM_BASE_URL": payload.get("custom_base_url"),
             "CUSTOM_MODEL": payload.get("custom_model"),
+            "DYNAMIC_LLM_MODEL": dyn_llm_model,
             "TEMPERATURE": payload.get("temperature", 0.1),
             "EMBEDDING_PROVIDER": emb_prov,
             "HF_EMBEDDING_MODEL": payload.get("hf_embedding_model"),
             "GEMINI_EMBEDDING_MODEL": payload.get("gemini_embedding_model"),
             "MATCHA_EMBEDDING_MODEL": payload.get("matcha_embedding_model"),
-            "OPENROUTER_EMBEDDING_MODEL": payload.get("openrouter_embedding_model"),
+            "OPENROUTER_EMBEDDING_MODEL": payload.get("OPENROUTER_EMBEDDING_MODEL") or payload.get("openrouter_embedding_model"),
             "CUSTOM_EMBEDDING_MODEL": payload.get("custom_embedding_model"),
+            "DYNAMIC_EMBEDDING_MODEL": dyn_emb_model,
             "KB_MAX_DISTANCE": dist,
             "OCR_PROVIDER": ocr_prov,
             "OCR_VISION_MODEL": payload.get("ocr_vision_model"),

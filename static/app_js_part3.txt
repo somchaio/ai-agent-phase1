@@ -1,0 +1,471 @@
+
+/* =========================================================================
+ * static/app.js — ส่วนที่ 3/5 (Part 3 of 5)
+ * หน้าฐานความรู้ (Knowledge Base): แบ่งหน้า, อัปโหลดหลายไฟล์, แถบความคืบหน้าสด,
+ * ตรวจสอบ Chunks/ตาราง SQL เชิงลึก (Inspect), สั่งดึงเว็บ (Crawl) และตั้งเวลา Auto-Crawl
+ * ========================================================================= */
+
+// ---------------------------------------------------------------
+// 11. หน้าจัดการคลังความรู้ (Knowledge Base — รองรับ Admin / Knowledge Editor / User)
+// ---------------------------------------------------------------
+function setKbTab(tab) {
+  kbActiveTab = tab;
+  $$("#kb-view .kb-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  if ($("#kb-panel-files")) $("#kb-panel-files").hidden = tab !== "files";
+  if ($("#kb-panel-web")) $("#kb-panel-web").hidden = tab !== "web";
+  if ($("#kb-panel-blocked")) $("#kb-panel-blocked").hidden = tab !== "blocked";
+}
+
+function renderAutoCrawlMeta(lastRunTs) {
+  const el = $("#kb-autocrawl-meta");
+  if (!el) return;
+  if (!autoCrawlEnabled) {
+    el.textContent = `สถานะ: ปิดการดึงอัตโนมัติตามเวลา${lastRunTs ? ` · ดึงล่าสุด: ${fmtDate(lastRunTs)}` : ""}`;
+    return;
+  }
+  const parts = [`สถานะ: เปิดดึงอัตโนมัติทุก ${autoCrawlIntervalHours} ชั่วโมง`];
+  if (lastRunTs) parts.push(`ดึงล่าสุด: ${fmtDate(lastRunTs)}`);
+  if (autoCrawlNextRunTs) parts.push(`รอบถัดไป: ${fmtDate(autoCrawlNextRunTs)}`);
+  el.textContent = parts.join(" · ");
+}
+
+async function openKbView() {
+  switchMainView("kb");
+  guardSearchInputsAgainstAutofill();
+  if ($("#kb-search")) {
+    $("#kb-search").value = "";
+    $("#kb-search").readOnly = true;
+  }
+  setKbTab(kbActiveTab || "files");
+  await loadKb();
+}
+
+async function loadKb() {
+  clearTimeout(kbPollTimer);
+  kbPollTimer = null;
+  if ($("#kb-msg")) $("#kb-msg").textContent = "";
+
+  try {
+    const data = await api("GET", "/knowledge");
+    kbDocsCache = data.documents || [];
+    if (typeof data.kb_admin_only === "boolean") kbAdminOnlyUpload = data.kb_admin_only;
+    applyKbRbacUI();
+
+    const canManage = canManageKbUser();
+    if ($("#kb-hint") && data.allowed_exts) {
+      $("#kb-hint").textContent = `รองรับไฟล์: ${data.allowed_exts.join(" ")} · ขนาดสูงสุด ${data.max_mb || 20} MB ต่อไฟล์`;
+    }
+    if ($("#kb-file") && data.allowed_exts) {
+      $("#kb-file").accept = data.allowed_exts.join(",");
+    }
+
+    const crawl = data.crawl || null;
+    if ($("#kb-crawl-box")) $("#kb-crawl-box").hidden = !canManage;
+
+    let isRunningCrawl = false;
+    if (canManage && crawl) {
+      const doms = crawl.domains || [];
+      if ($("#kb-crawl-url") && !$("#kb-crawl-url").value && doms.length) {
+        const d0 = doms[0];
+        $("#kb-crawl-url").value = d0.startsWith("http") ? d0 : `https://${d0}`;
+      }
+      const st = crawl.status || {};
+      isRunningCrawl = st.state === "running";
+      if ($("#kb-crawl-status")) {
+        if (st.state === "running") {
+          $("#kb-crawl-status").textContent = `⏳ กำลังดึงข้อมูลจาก ${st.base_url || "เว็บไซต์"}...`;
+        } else if (st.state === "done") {
+          $("#kb-crawl-status").textContent =
+            `✓ ล่าสุด (${fmtDate(st.finished_at)}): สำรวจ ${st.visited_pages || 0} หน้า · เพิ่มใหม่ ${st.added || 0} · อัปเดต ${st.updated || 0} · ไม่เปลี่ยน ${st.unchanged || 0}`;
+        } else if (st.state === "failed") {
+          $("#kb-crawl-status").textContent = `✕ ดึงข้อมูลไม่สำเร็จ: ${st.error || "-"}`;
+        } else {
+          $("#kb-crawl-status").textContent = "พร้อมดึงประกาศจากเว็บไซต์หน่วยงาน";
+        }
+      }
+
+      autoCrawlEnabled = Boolean(crawl.auto_crawl_enabled);
+      autoCrawlIntervalHours = Number(crawl.auto_crawl_interval_hours || 24);
+      autoCrawlNextRunTs = crawl.auto_crawl_next_run || null;
+      if ($("#chk-auto-crawl")) $("#chk-auto-crawl").checked = autoCrawlEnabled;
+      if ($("#sel-crawl-interval")) $("#sel-crawl-interval").value = String(autoCrawlIntervalHours);
+      renderAutoCrawlMeta(crawl.auto_crawl_last_run);
+
+      kbBlockedCache = crawl.blocked_pdfs || [];
+      if ($("#tab-btn-blocked")) $("#tab-btn-blocked").hidden = kbBlockedCache.length === 0;
+      if ($("#badge-blocked")) $("#badge-blocked").textContent = String(kbBlockedCache.length);
+      renderBlockedTable();
+    } else {
+      kbBlockedCache = [];
+      if ($("#tab-btn-blocked")) $("#tab-btn-blocked").hidden = true;
+    }
+
+    renderKbTables();
+
+    const processingCount = kbDocsCache.filter((d) => d.status === "processing").length;
+    if ($("#kb-live-banner")) {
+      if (processingCount > 0 || isRunningCrawl) {
+        $("#kb-live-banner").hidden = false;
+        $("#kb-live-text").textContent = isRunningCrawl
+          ? "กำลังสำรวจและดึงข้อมูลจากเว็บไซต์อัตโนมัติ..."
+          : `กำลังสกัดข้อความและสร้างเวกเตอร์ค้นหา (${processingCount} เอกสาร)...`;
+      } else {
+        $("#kb-live-banner").hidden = true;
+      }
+    }
+
+    if ((processingCount > 0 || isRunningCrawl) && !$("#kb-view").hidden) {
+      kbPollTimer = setTimeout(loadKb, 2000);
+    }
+  } catch (err) {
+    if ($("#kb-msg")) $("#kb-msg").textContent = err.message;
+  }
+}
+
+function renderKbPager(panelEl, currentPage, totalItems, onPageChange) {
+  if (!panelEl) return;
+  let pager = panelEl.querySelector(".kb-pager");
+  const totalPages = Math.max(1, Math.ceil(totalItems / KB_PAGE_SIZE));
+  if (totalItems <= KB_PAGE_SIZE) {
+    if (pager) pager.remove();
+    return;
+  }
+  if (!pager) {
+    pager = document.createElement("div");
+    pager.className = "kb-pager";
+    panelEl.appendChild(pager);
+  }
+  pager.replaceChildren();
+
+  const prevBtn = document.createElement("button");
+  prevBtn.type = "button";
+  prevBtn.className = "btn-secondary";
+  prevBtn.textContent = "‹ ก่อนหน้า";
+  prevBtn.disabled = currentPage <= 1;
+  prevBtn.addEventListener("click", () => onPageChange(currentPage - 1));
+
+  const info = document.createElement("span");
+  info.textContent = `หน้า ${currentPage} / ${totalPages} (ทั้งหมด ${totalItems} รายการ)`;
+
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "btn-secondary";
+  nextBtn.textContent = "ถัดไป ›";
+  nextBtn.disabled = currentPage >= totalPages;
+  nextBtn.addEventListener("click", () => onPageChange(currentPage + 1));
+
+  pager.append(prevBtn, info, nextBtn);
+}
+
+function renderKbTables() {
+  const q = (($("#kb-search") && $("#kb-search").value) || "").trim().toLowerCase();
+  const matched = kbDocsCache.filter((d) => {
+    if (!q) return true;
+    return (
+      String(d.filename || "").toLowerCase().includes(q) ||
+      String(d.source_url || "").toLowerCase().includes(q) ||
+      String(d.note || "").toLowerCase().includes(q)
+    );
+  });
+
+  const fileDocs = matched.filter((d) => d.kind !== "url");
+  const webDocs = matched.filter((d) => d.kind === "url");
+
+  if ($("#badge-files")) $("#badge-files").textContent = String(fileDocs.length);
+  if ($("#badge-web")) $("#badge-web").textContent = String(webDocs.length);
+
+  const maxFilePage = Math.max(1, Math.ceil(fileDocs.length / KB_PAGE_SIZE));
+  if (kbPageFiles > maxFilePage) kbPageFiles = maxFilePage;
+  const maxWebPage = Math.max(1, Math.ceil(webDocs.length / KB_PAGE_SIZE));
+  if (kbPageWeb > maxWebPage) kbPageWeb = maxWebPage;
+
+  const pagedFiles = fileDocs.slice((kbPageFiles - 1) * KB_PAGE_SIZE, kbPageFiles * KB_PAGE_SIZE);
+  const pagedWeb = webDocs.slice((kbPageWeb - 1) * KB_PAGE_SIZE, kbPageWeb * KB_PAGE_SIZE);
+
+  renderDocTable($("#kb-rows-files"), pagedFiles, "files");
+  renderDocTable($("#kb-rows-web"), pagedWeb, "web");
+
+  renderKbPager($("#kb-panel-files"), kbPageFiles, fileDocs.length, (p) => {
+    kbPageFiles = p;
+    renderKbTables();
+  });
+  renderKbPager($("#kb-panel-web"), kbPageWeb, webDocs.length, (p) => {
+    kbPageWeb = p;
+    renderKbTables();
+  });
+}
+
+function renderDocTable(tbody, docs, modeType) {
+  if (!tbody) return;
+  tbody.replaceChildren();
+  const canManage = canManageKbUser();
+
+  if (!docs.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 7;
+    td.className = "meta";
+    td.style.textAlign = "center";
+    td.style.padding = "20px";
+    td.textContent = modeType === "web" ? "ยังไม่มีรายการข้อมูลจากเว็บไซต์" : "ยังไม่มีเอกสารในคลังความรู้";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  for (const d of docs) {
+    const tr = document.createElement("tr");
+
+    // 1) ชื่อไฟล์ / ลิงก์ต้นฉบับ
+    const tdName = document.createElement("td");
+    tdName.className = "col-name";
+    if (canManage && d.kind !== "url") {
+      const a = document.createElement("a");
+      a.href = `/web/knowledge/${d.id}/file`;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "doc-title";
+      a.textContent = d.filename;
+      a.title = "คลิกเพื่อเปิดไฟล์ต้นฉบับ";
+      tdName.appendChild(a);
+    } else if (d.source_url) {
+      const a = document.createElement("a");
+      a.href = d.source_url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "doc-title";
+      a.textContent = d.filename;
+      tdName.appendChild(a);
+    } else {
+      const span = document.createElement("div");
+      span.className = "doc-title";
+      span.textContent = d.filename;
+      tdName.appendChild(span);
+    }
+    if (d.size_bytes) {
+      const sub = document.createElement("div");
+      sub.className = "meta";
+      sub.textContent = fmtBytes(d.size_bytes) + (d.note ? ` · ${d.note}` : "");
+      tdName.appendChild(sub);
+    } else if (d.source_url) {
+      const sub = document.createElement("div");
+      sub.className = "meta";
+      sub.textContent = d.source_url;
+      tdName.appendChild(sub);
+    }
+
+    // 2) สถานะ / ความคืบหน้า
+    const tdStatus = document.createElement("td");
+    tdStatus.className = "col-status";
+    if (d.status === "ready") {
+      tdStatus.innerHTML = `<span class="kb-badge" style="background:#dcfce7;color:#166534">✓ พร้อมใช้งาน</span>`;
+    } else if (d.status === "processing") {
+      const pct = Number(d.progress?.percent || 10);
+      const lbl = escapeHtml(d.progress?.label || "กำลังประมวลผล...");
+      tdStatus.innerHTML = `
+        <div style="font-size:12px;color:#1d4ed8;font-weight:600">${lbl}</div>
+        <div style="height:6px;background:#e5e7eb;border-radius:999px;margin-top:4px;overflow:hidden">
+          <div style="width:${pct}%;height:100%;background:#2563eb;transition:width 0.3s"></div>
+        </div>
+      `;
+    } else {
+      tdStatus.innerHTML = `<span class="kb-badge warn" style="background:#fee2e2;color:#991b1b">✕ ไม่สำเร็จ</span>`;
+      if (d.error) {
+        const errDiv = document.createElement("div");
+        errDiv.className = "meta";
+        errDiv.style.color = "#dc2626";
+        errDiv.textContent = d.error;
+        tdStatus.appendChild(errDiv);
+      }
+    }
+
+    // 3) ข้อมูล / ตาราง (Chunks / Pages)
+    const tdChunks = document.createElement("td");
+    tdChunks.className = "col-chunks";
+    if (canManage) {
+      const lines = [];
+      if (d.chunks) lines.push(`${d.chunks} ชิ้นข้อความ`);
+      if (d.pages) lines.push(`${d.pages} หน้า${d.ocr_pages ? ` (OCR ${d.ocr_pages})` : ""}`);
+      tdChunks.textContent = lines.join(" · ") || "-";
+    } else {
+      tdChunks.textContent = "-";
+    }
+
+    // 4) โมเดล & เวลาที่ใช้
+    const tdModels = document.createElement("td");
+    tdModels.className = "col-models";
+    if (canManage) {
+      const mParts = [];
+      if (d.embedding_model) mParts.push(d.embedding_model);
+      if (d.ocr_model) mParts.push(`OCR: ${d.ocr_model}`);
+      if (d.total_ms) mParts.push(`${(d.total_ms / 1000).toFixed(1)}s`);
+      tdModels.innerHTML = `<span class="meta">${escapeHtml(mParts.join(" · ") || "-")}</span>`;
+    } else {
+      tdModels.textContent = "-";
+    }
+
+    // 5) ผู้อัปโหลด
+    const tdOwner = document.createElement("td");
+    tdOwner.className = "col-owner meta";
+    tdOwner.textContent = canManage ? d.owner || "system" : "-";
+
+    // 6) วันที่
+    const tdDate = document.createElement("td");
+    tdDate.className = "col-date meta";
+    tdDate.textContent = fmtDate(d.created_at);
+
+    // 7) ปุ่มจัดการ (Inspect / ดาวน์โหลด / ลบ)
+    const tdAct = document.createElement("td");
+    tdAct.className = "col-act";
+    const actBox = document.createElement("div");
+    actBox.style.display = "inline-flex";
+    actBox.style.gap = "4px";
+
+    if (canManage && d.status === "ready") {
+      const inspBtn = document.createElement("button");
+      inspBtn.type = "button";
+      inspBtn.className = "conn-gear-btn";
+      inspBtn.title = "ตรวจสอบข้อความรายชิ้น (Chunks / SQL) และสุขภาพเอกสาร";
+      inspBtn.textContent = "🔍";
+      inspBtn.addEventListener("click", () => openInspectDocumentModal(d.id));
+      actBox.appendChild(inspBtn);
+    }
+
+    if (d.can_delete) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "conn-gear-btn danger-hover";
+      delBtn.title = "ลบเอกสารออกจากคลังความรู้";
+      delBtn.textContent = "🗑";
+      delBtn.disabled = d.status === "processing";
+      delBtn.addEventListener("click", async () => {
+        const ok = await uiConfirm(`ยืนยันการลบ "${d.filename}" ออกจากคลังความรู้?`, "ลบเอกสาร");
+        if (!ok) return;
+        try {
+          await api("DELETE", `/knowledge/${d.id}`);
+          await loadKb();
+        } catch (err) {
+          uiAlert(err.message, "ลบเอกสารไม่สำเร็จ");
+        }
+      });
+      actBox.appendChild(delBtn);
+    }
+
+    tdAct.appendChild(actBox);
+    tr.append(tdName, tdStatus, tdChunks, tdModels, tdOwner, tdDate, tdAct);
+    tbody.appendChild(tr);
+  }
+}
+
+function renderBlockedTable() {
+  const tbody = $("#kb-rows-blocked");
+  if (!tbody) return;
+  tbody.replaceChildren();
+  for (const b of kbBlockedCache) {
+    const tr = document.createElement("tr");
+    const tdSrc = document.createElement("td");
+    tdSrc.innerHTML = `<a href="${escapeHtml(b.source_page || "#")}" target="_blank" rel="noopener noreferrer">${escapeHtml(b.source_page || "-")}</a>`;
+
+    const tdPdf = document.createElement("td");
+    tdPdf.className = "meta";
+    tdPdf.textContent = b.blocked_url || b.download_url || "-";
+
+    const tdAct = document.createElement("td");
+    const a = document.createElement("a");
+    a.href = b.download_url || b.blocked_url || "#";
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.className = "btn-secondary";
+    a.style.textDecoration = "none";
+    a.style.fontSize = "12px";
+    a.textContent = "⬇ ดาวน์โหลด PDF";
+    tdAct.appendChild(a);
+
+    tr.append(tdSrc, tdPdf, tdAct);
+    tbody.appendChild(tr);
+  }
+}
+
+async function openInspectDocumentModal(docId) {
+  let modal = $("#modal-kb-inspect");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-kb-inspect";
+    modal.className = "modal-backdrop";
+    modal.hidden = true;
+    modal.innerHTML = `
+      <div class="modal-dialog xl">
+        <div class="modal-head">
+          <span id="insp-title">🔍 ตรวจสอบชิ้นข้อความ (Chunks &amp; OCR Quality)</span>
+          <button type="button" id="close-insp-modal" class="modal-close">✕</button>
+        </div>
+        <div id="insp-summary" class="inspect-summary-bar">กำลังโหลดข้อมูล...</div>
+        <div id="insp-warnings" style="margin-top:8px"></div>
+        <div id="insp-chunks" style="display:flex;flex-direction:column;gap:8px;margin-top:10px;max-height:58vh;overflow-y:auto"></div>
+        <div class="modal-foot-between" style="margin-top:12px">
+          <div id="insp-file-link"></div>
+          <button type="button" id="ok-insp-modal" class="primary">ปิดหน้าต่าง</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    const hide = () => (modal.hidden = true);
+    $("#close-insp-modal").addEventListener("click", hide);
+    $("#ok-insp-modal").addEventListener("click", hide);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) hide();
+    });
+  }
+
+  $("#insp-summary").textContent = "กำลังโหลดข้อมูลเชิงลึก...";
+  $("#insp-warnings").replaceChildren();
+  $("#insp-chunks").replaceChildren();
+  $("#insp-file-link").replaceChildren();
+  modal.hidden = false;
+
+  try {
+    const info = await api("GET", `/knowledge/${docId}/inspect`);
+    const doc = info.document || {};
+    const q = info.quality || {};
+    $("#insp-title").textContent = `🔍 ${doc.filename || "เอกสาร"}`;
+    $("#insp-summary").innerHTML = `
+      <span>📦 <strong>จำนวนชิ้นข้อความ:</strong> ${doc.chunks_count || 0} ชิ้น</span> ·
+      <span>📝 <strong>ตัวอักษรรวม:</strong> ${(q.total_chars || 0).toLocaleString()} ตัว (เฉลี่ย ${q.avg_chunk_chars || 0}/ชิ้น)</span> ·
+      <span>🔬 <strong>สัญญาณรบกวน:</strong> ${q.noise_percent || 0}%</span>
+    `;
+
+    if (Array.isArray(q.warnings) && q.warnings.length) {
+      const warnBox = document.createElement("div");
+      warnBox.className = "kb-banner warn-banner";
+      warnBox.innerHTML = q.warnings.map((w) => `<div>⚠️ ${escapeHtml(w)}</div>`).join("");
+      $("#insp-warnings").appendChild(warnBox);
+    }
+
+    if (doc.has_file) {
+      const a = document.createElement("a");
+      a.href = `/web/knowledge/${doc.id}/file`;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "btn-secondary";
+      a.style.textDecoration = "none";
+      a.textContent = "📂 เปิดดูไฟล์ต้นฉบับ";
+      $("#insp-file-link").appendChild(a);
+    }
+
+    const listWrap = $("#insp-chunks");
+    for (const ch of info.chunks || []) {
+      const card = document.createElement("div");
+      card.className = "inspect-chunk-card";
+      card.innerHTML = `
+        <div class="inspect-chunk-head">
+          <span>#${ch.index} ${ch.page ? `· หน้า/ส่วน: ${escapeHtml(ch.page)}` : ""}</span>
+          <span>${ch.chars} ตัวอักษร</span>
+        </div>
+        <div class="inspect-chunk-body">${escapeHtml(ch.text)}</div>
+      `;
+      listWrap.appendChild(card);
+    }
+  } catch (err) {
+    $("#insp-summary").textContent = `เกิดข้อผิดพลาด: ${err.message}`;
+  }
+}

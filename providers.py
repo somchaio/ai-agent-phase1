@@ -95,10 +95,48 @@ def _post_json(url: str, api_key: str, payload: dict, timeout: int, verify: bool
     raise RuntimeError(f"เรียก API Gateway ไม่สำเร็จ: {last_error}{detail}") from last_error
 
 
+def _lookup_db_connection(conn_id: str) -> dict | None:
+    """ดึงข้อมูลการเชื่อมต่อ (URL, API Key, Default Model) จากตาราง api_connections ในฐานข้อมูล (ปลอดภัยแม้รันโหมด CLI)"""
+    if not conn_id:
+        return None
+    try:
+        from db import get_api_connection
+        return get_api_connection(conn_id, include_secret=True)
+    except Exception:
+        return None
+
+
+def list_dynamic_provider_ids(category: str) -> list[str]:
+    """คืนรายการรหัสผู้ให้บริการตามหมวด ('llm' หรือ 'embedding') จากตาราง api_connections"""
+    try:
+        from db import list_api_connections
+        rows = list_api_connections(category=category, include_secret=False)
+        if rows:
+            out: list[str] = []
+            for r in rows:
+                cid = str(r.get("id") or "").strip().lower()
+                if category == "embedding" and cid.startswith("emb_"):
+                    base = cid[4:]
+                    if base in ("huggingface", "matcha", "openrouter", "gemini", "custom"):
+                        cid = base
+                if cid and cid not in out:
+                    out.append(cid)
+            if out:
+                return out
+    except Exception:
+        pass
+    return list(LLM_PROVIDERS if category == "llm" else EMBEDDING_PROVIDERS)
+
+
 def list_matcha_models(timeout: int = 10) -> dict[str, list[str]]:
     """ดึงรายชื่อโมเดลจาก Matcha API (/models) แล้วแยกเป็น llm, embedding, ocr"""
-    api_key = get_env("MATCHA_API_KEY", "")
-    base_url = (get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1") or "").rstrip("/")
+    db_c = _lookup_db_connection("matcha") or {}
+    api_key = get_env("MATCHA_API_KEY", "") or str(db_c.get("api_key") or "").strip()
+    base_url = (
+        get_env("MATCHA_BASE_URL", "")
+        or str(db_c.get("url") or "").strip()
+        or "https://aigateway.ntictsolution.com/v1"
+    ).rstrip("/")
     verify = env_bool("MATCHA_VERIFY_SSL", True)
     fallback = {
         "all": [
@@ -248,117 +286,289 @@ class MatchaEmbeddings(Embeddings):
 # ---------------------------------------------------------------
 # ส่วนที่ 3: Factory สร้าง LLM / Embedding ตาม provider
 # ---------------------------------------------------------------
+def _resolve_key_or_raise(env_name: str, db_conn: dict | None) -> str:
+    val = (db_conn or {}).get("api_key") or ""
+    if str(val).strip():
+        if env_name in _OVERRIDES and _OVERRIDES[env_name]:
+            return _OVERRIDES[env_name]
+        return str(val).strip()
+    return str(get_env(env_name, required=True))
+
+
 def get_llm(provider: str | None = None, temperature: float | None = None):
-    provider = (provider or get_env("LLM_PROVIDER", "groq")).lower()
-    temperature = temperature if temperature is not None else float(get_env("TEMPERATURE", "0.1"))
+    provider = (provider or get_env("LLM_PROVIDER", "groq") or "groq").strip().lower()
+    temperature = temperature if temperature is not None else float(get_env("TEMPERATURE", "0.1") or 0.1)
+    db_c = _lookup_db_connection(provider)
 
     if provider == "groq":
         from langchain_groq import ChatGroq
+        model_val = (
+            _OVERRIDES.get("GROQ_MODEL")
+            or (db_c.get("default_model") if db_c else "")
+            or get_env("GROQ_MODEL", "openai/gpt-oss-20b")
+        )
         return ChatGroq(
-            model=get_env("GROQ_MODEL", "openai/gpt-oss-20b"),
-            api_key=get_env("GROQ_API_KEY", required=True),
+            model=model_val,
+            api_key=_resolve_key_or_raise("GROQ_API_KEY", db_c),
             temperature=temperature,
         )
 
     if provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
+        model_val = (
+            _OVERRIDES.get("GEMINI_MODEL")
+            or (db_c.get("default_model") if db_c else "")
+            or get_env("GEMINI_MODEL", "gemini-2.5-flash")
+        )
         return ChatGoogleGenerativeAI(
-            model=get_env("GEMINI_MODEL", "gemini-2.5-flash"),
-            google_api_key=get_env("GOOGLE_API_KEY", required=True),
+            model=model_val,
+            google_api_key=_resolve_key_or_raise("GOOGLE_API_KEY", db_c),
             temperature=temperature,
         )
 
     if provider == "matcha":
+        base_u = (
+            _OVERRIDES.get("MATCHA_BASE_URL")
+            or (db_c.get("url") if db_c else "")
+            or get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1")
+        )
+        model_val = (
+            _OVERRIDES.get("MATCHA_MODEL")
+            or (db_c.get("default_model") if db_c else "")
+            or get_env("MATCHA_MODEL", "gpt-4o-mini")
+        )
         return ChatMatcha(
-            api_key=get_env("MATCHA_API_KEY", required=True),
-            model=get_env("MATCHA_MODEL", "gpt-4o-mini"),
-            base_url=get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1"),
+            api_key=_resolve_key_or_raise("MATCHA_API_KEY", db_c),
+            model=model_val,
+            base_url=base_u,
             temperature=temperature,
-            timeout=int(get_env("MATCHA_TIMEOUT", "30")),
+            timeout=int(get_env("MATCHA_TIMEOUT", "30") or 30),
             verify_ssl=env_bool("MATCHA_VERIFY_SSL", True),
         )
 
     if provider == "openrouter":
+        base_u = (
+            _OVERRIDES.get("OPENROUTER_BASE_URL")
+            or (db_c.get("url") if db_c else "")
+            or get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+        )
+        model_val = (
+            _OVERRIDES.get("OPENROUTER_MODEL")
+            or (db_c.get("default_model") if db_c else "")
+            or get_env("OPENROUTER_MODEL", "openai/gpt-4o-mini")
+        )
         return ChatMatcha(
-            api_key=get_env("OPENROUTER_API_KEY", required=True),
-            model=get_env("OPENROUTER_MODEL", "openai/gpt-4o-mini"),
-            base_url=get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            api_key=_resolve_key_or_raise("OPENROUTER_API_KEY", db_c),
+            model=model_val,
+            base_url=base_u,
             temperature=temperature,
-            timeout=int(get_env("OPENROUTER_TIMEOUT", "45")),
+            timeout=int(get_env("OPENROUTER_TIMEOUT", "45") or 45),
             verify_ssl=True,
         )
 
     if provider == "custom":
+        base_u = (
+            _OVERRIDES.get("CUSTOM_BASE_URL")
+            or (db_c.get("url") if db_c else "")
+            or get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1")
+        )
+        model_val = (
+            _OVERRIDES.get("CUSTOM_MODEL")
+            or (db_c.get("default_model") if db_c else "")
+            or get_env("CUSTOM_MODEL", "gpt-4o-mini")
+        )
+        key_val = (
+            _OVERRIDES.get("CUSTOM_API_KEY")
+            or (db_c.get("api_key") if db_c else "")
+            or get_env("CUSTOM_API_KEY", "not-needed")
+            or "not-needed"
+        )
         return ChatMatcha(
-            api_key=get_env("CUSTOM_API_KEY", "not-needed") or "not-needed",
-            model=get_env("CUSTOM_MODEL", "gpt-4o-mini"),
-            base_url=get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1"),
+            api_key=key_val,
+            model=model_val,
+            base_url=base_u,
             temperature=temperature,
-            timeout=int(get_env("CUSTOM_TIMEOUT", "60")),
+            timeout=int(get_env("CUSTOM_TIMEOUT", "60") or 60),
             verify_ssl=env_bool("CUSTOM_VERIFY_SSL", True),
         )
 
-    raise ValueError(f"ไม่รู้จัก LLM provider: {provider} (เลือกได้: {', '.join(LLM_PROVIDERS)})")
+    # รองรับ Dynamic LLM Connection ทุกตัวที่เพิ่มไว้ในตาราง api_connections (เช่น gw_xxxx)
+    if db_c and db_c.get("url"):
+        dyn_model = (
+            _OVERRIDES.get("DYNAMIC_LLM_MODEL")
+            or str(db_c.get("default_model") or "").strip()
+            or _OVERRIDES.get("CUSTOM_MODEL")
+            or "gpt-4o-mini"
+        )
+        dyn_key = str(db_c.get("api_key") or "").strip() or "not-needed"
+        return ChatMatcha(
+            api_key=dyn_key,
+            model=dyn_model,
+            base_url=str(db_c["url"]).strip(),
+            temperature=temperature,
+            timeout=int(get_env("CUSTOM_TIMEOUT", "60") or 60),
+            verify_ssl=env_bool("CUSTOM_VERIFY_SSL", True),
+        )
+
+    avail = ", ".join(list_dynamic_provider_ids("llm"))
+    raise ValueError(f"ไม่รู้จัก LLM provider: {provider} (เลือกได้: {avail})")
 
 
 def get_embeddings(provider: str | None = None):
-    provider = (provider or get_env("EMBEDDING_PROVIDER", "huggingface")).lower()
+    raw_prov = (provider or get_env("EMBEDDING_PROVIDER", "huggingface") or "huggingface").strip().lower()
+    base_prov = raw_prov[4:] if raw_prov.startswith("emb_") else raw_prov
+    db_c = _lookup_db_connection(f"emb_{base_prov}") or _lookup_db_connection(raw_prov) or _lookup_db_connection(base_prov)
 
-    if provider == "huggingface":
+    if base_prov == "huggingface":
         from langchain_huggingface import HuggingFaceEmbeddings
-        return HuggingFaceEmbeddings(
-            model_name=get_env("HF_EMBEDDING_MODEL",
-                               "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+        model_val = (
+            _OVERRIDES.get("HF_EMBEDDING_MODEL")
+            or (db_c.get("default_model") if db_c and db_c.get("category") == "embedding" else "")
+            or get_env("HF_EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
         )
+        return HuggingFaceEmbeddings(model_name=model_val)
 
-    if provider == "gemini":
+    if base_prov == "gemini":
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
-        return GoogleGenerativeAIEmbeddings(
-            model=get_env("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001"),
-            google_api_key=get_env("GOOGLE_API_KEY", required=True),
+        gem_main = _lookup_db_connection("gemini")
+        key_val = (
+            (db_c.get("api_key") if db_c else "")
+            or (gem_main.get("api_key") if gem_main else "")
+            or _resolve_key_or_raise("GOOGLE_API_KEY", db_c)
         )
+        model_val = (
+            _OVERRIDES.get("GEMINI_EMBEDDING_MODEL")
+            or (db_c.get("default_model") if db_c and db_c.get("category") == "embedding" else "")
+            or get_env("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
+        )
+        return GoogleGenerativeAIEmbeddings(model=model_val, google_api_key=key_val)
 
-    if provider == "matcha":
+    if base_prov == "matcha":
+        m_main = _lookup_db_connection("matcha")
+        key_val = (
+            (db_c.get("api_key") if db_c else "")
+            or (m_main.get("api_key") if m_main else "")
+            or _resolve_key_or_raise("MATCHA_API_KEY", db_c)
+        )
+        base_u = (
+            (db_c.get("url") if db_c else "")
+            or (m_main.get("url") if m_main else "")
+            or get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1")
+        )
+        model_val = (
+            _OVERRIDES.get("MATCHA_EMBEDDING_MODEL")
+            or (db_c.get("default_model") if db_c and db_c.get("category") == "embedding" else "")
+            or get_env("MATCHA_EMBEDDING_MODEL", "Qwen3-Embedding-4B")
+        )
         return MatchaEmbeddings(
-            api_key=get_env("MATCHA_API_KEY", required=True),
-            model=get_env("MATCHA_EMBEDDING_MODEL", "Qwen3-Embedding-4B"),
-            base_url=get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1"),
-            timeout=int(get_env("MATCHA_TIMEOUT", "30")),
+            api_key=key_val,
+            model=model_val,
+            base_url=base_u,
+            timeout=int(get_env("MATCHA_TIMEOUT", "30") or 30),
             verify_ssl=env_bool("MATCHA_VERIFY_SSL", True),
         )
 
-    if provider == "openrouter":
+    if base_prov == "openrouter":
+        or_main = _lookup_db_connection("openrouter")
+        key_val = (
+            (db_c.get("api_key") if db_c else "")
+            or (or_main.get("api_key") if or_main else "")
+            or _resolve_key_or_raise("OPENROUTER_API_KEY", db_c)
+        )
+        base_u = (
+            (db_c.get("url") if db_c else "")
+            or (or_main.get("url") if or_main else "")
+            or get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+        )
+        model_val = (
+            _OVERRIDES.get("OPENROUTER_EMBEDDING_MODEL")
+            or (db_c.get("default_model") if db_c and db_c.get("category") == "embedding" else "")
+            or get_env("OPENROUTER_EMBEDDING_MODEL", "openai/text-embedding-3-small")
+        )
         return MatchaEmbeddings(
-            api_key=get_env("OPENROUTER_API_KEY", required=True),
-            model=get_env("OPENROUTER_EMBEDDING_MODEL", "openai/text-embedding-3-small"),
-            base_url=get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
-            timeout=int(get_env("OPENROUTER_TIMEOUT", "45")),
+            api_key=key_val,
+            model=model_val,
+            base_url=base_u,
+            timeout=int(get_env("OPENROUTER_TIMEOUT", "45") or 45),
             verify_ssl=True,
         )
 
-    if provider == "custom":
+    if base_prov == "custom":
+        c_main = _lookup_db_connection("custom")
+        key_val = (
+            (db_c.get("api_key") if db_c else "")
+            or (c_main.get("api_key") if c_main else "")
+            or get_env("CUSTOM_API_KEY", "not-needed")
+            or "not-needed"
+        )
+        base_u = (
+            _OVERRIDES.get("CUSTOM_BASE_URL")
+            or (db_c.get("url") if db_c else "")
+            or (c_main.get("url") if c_main else "")
+            or get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1")
+        )
+        model_val = (
+            _OVERRIDES.get("CUSTOM_EMBEDDING_MODEL")
+            or (db_c.get("default_model") if db_c and db_c.get("category") == "embedding" else "")
+            or get_env("CUSTOM_EMBEDDING_MODEL", "bge-m3")
+        )
         return MatchaEmbeddings(
-            api_key=get_env("CUSTOM_API_KEY", "not-needed") or "not-needed",
-            model=get_env("CUSTOM_EMBEDDING_MODEL", "bge-m3"),
-            base_url=get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1"),
-            timeout=int(get_env("CUSTOM_TIMEOUT", "60")),
+            api_key=key_val,
+            model=model_val,
+            base_url=base_u,
+            timeout=int(get_env("CUSTOM_TIMEOUT", "60") or 60),
             verify_ssl=env_bool("CUSTOM_VERIFY_SSL", True),
         )
 
-    raise ValueError(f"ไม่รู้จัก Embedding provider: {provider} (เลือกได้: {', '.join(EMBEDDING_PROVIDERS)})")
+    # รองรับ Dynamic Embedding Connection ที่เพิ่มใหม่ในตาราง api_connections (เช่น gw_xxxx)
+    if db_c and db_c.get("url"):
+        if str(db_c["url"]).startswith("local://"):
+            from langchain_huggingface import HuggingFaceEmbeddings
+            m_local = (
+                _OVERRIDES.get("DYNAMIC_EMBEDDING_MODEL")
+                or str(db_c.get("default_model") or "").strip()
+                or "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+            )
+            return HuggingFaceEmbeddings(model_name=m_local)
+        dyn_model = (
+            _OVERRIDES.get("DYNAMIC_EMBEDDING_MODEL")
+            or str(db_c.get("default_model") or "").strip()
+            or _OVERRIDES.get("CUSTOM_EMBEDDING_MODEL")
+            or "bge-m3"
+        )
+        dyn_key = str(db_c.get("api_key") or "").strip() or "not-needed"
+        return MatchaEmbeddings(
+            api_key=dyn_key,
+            model=dyn_model,
+            base_url=str(db_c["url"]).strip(),
+            timeout=int(get_env("CUSTOM_TIMEOUT", "60") or 60),
+            verify_ssl=env_bool("CUSTOM_VERIFY_SSL", True),
+        )
+
+    avail = ", ".join(list_dynamic_provider_ids("embedding"))
+    raise ValueError(f"ไม่รู้จัก Embedding provider: {raw_prov} (เลือกได้: {avail})")
 
 
 def embedding_id(provider: str | None = None) -> str:
     """ตัวระบุ embedding (provider + โมเดล) ใช้ตั้งชื่อ index ใน Chroma"""
-    provider = (provider or get_env("EMBEDDING_PROVIDER", "huggingface")).lower()
-    model = {
+    raw_prov = (provider or get_env("EMBEDDING_PROVIDER", "huggingface") or "huggingface").strip().lower()
+    base_prov = raw_prov[4:] if raw_prov.startswith("emb_") else raw_prov
+    builtin_map = {
         "huggingface": get_env("HF_EMBEDDING_MODEL", ""),
         "gemini": get_env("GEMINI_EMBEDDING_MODEL", ""),
         "matcha": get_env("MATCHA_EMBEDDING_MODEL", ""),
         "openrouter": get_env("OPENROUTER_EMBEDDING_MODEL", ""),
         "custom": get_env("CUSTOM_EMBEDDING_MODEL", ""),
-    }.get(provider, "")
-    return f"{provider}:{model}"
+    }
+    if base_prov in builtin_map:
+        return f"{base_prov}:{builtin_map[base_prov]}"
+    db_c = _lookup_db_connection(raw_prov) or _lookup_db_connection(f"emb_{base_prov}")
+    dyn_model = (
+        _OVERRIDES.get("DYNAMIC_EMBEDDING_MODEL")
+        or (str(db_c.get("default_model") or "").strip() if db_c else "")
+        or get_env("CUSTOM_EMBEDDING_MODEL", "bge-m3")
+    )
+    return f"{raw_prov}:{dyn_model}"
 
 
 def add_provider_args(parser: argparse.ArgumentParser, with_embedding: bool = False) -> None:
@@ -385,14 +595,16 @@ def test_llm_connection(params: dict) -> dict:
             "GEMINI_MODEL": params.get("gemini_model"),
             "CUSTOM_BASE_URL": params.get("custom_base_url"),
             "CUSTOM_MODEL": params.get("custom_model"),
+            "DYNAMIC_LLM_MODEL": params.get("dynamic_llm_model") or params.get("custom_model"),
         })
+        db_c = _lookup_db_connection(prov)
         model_name = {
             "matcha": get_env("MATCHA_MODEL", "gpt-4o-mini"),
             "openrouter": get_env("OPENROUTER_MODEL", "openai/gpt-4o-mini"),
             "groq": get_env("GROQ_MODEL", "openai/gpt-oss-20b"),
             "gemini": get_env("GEMINI_MODEL", "gemini-2.5-flash"),
             "custom": get_env("CUSTOM_MODEL", "gpt-4o-mini"),
-        }.get(prov, "")
+        }.get(prov) or (str(db_c.get("default_model") or "") if db_c else "") or get_env("CUSTOM_MODEL", "gpt-4o-mini")
 
         llm = get_llm(prov, temperature=0.0)
         res = llm.invoke("ตอบคำว่า OK คำเดียว")
@@ -424,14 +636,17 @@ def test_embedding_connection(params: dict) -> dict:
             "GEMINI_EMBEDDING_MODEL": params.get("gemini_embedding_model"),
             "CUSTOM_BASE_URL": params.get("custom_base_url"),
             "CUSTOM_EMBEDDING_MODEL": params.get("custom_embedding_model"),
+            "DYNAMIC_EMBEDDING_MODEL": params.get("dynamic_embedding_model") or params.get("custom_embedding_model"),
         })
+        base_p = prov[4:] if prov.startswith("emb_") else prov
+        db_c = _lookup_db_connection(prov) or _lookup_db_connection(f"emb_{base_p}")
         model_name = {
             "huggingface": get_env("HF_EMBEDDING_MODEL", ""),
             "matcha": get_env("MATCHA_EMBEDDING_MODEL", ""),
             "openrouter": get_env("OPENROUTER_EMBEDDING_MODEL", ""),
             "gemini": get_env("GEMINI_EMBEDDING_MODEL", ""),
             "custom": get_env("CUSTOM_EMBEDDING_MODEL", ""),
-        }.get(prov, "")
+        }.get(base_p) or (str(db_c.get("default_model") or "") if db_c else "") or get_env("CUSTOM_EMBEDDING_MODEL", "bge-m3")
 
         emb = get_embeddings(prov)
         vec = emb.embed_query("ทดสอบระบบฐานความรู้")
@@ -529,12 +744,18 @@ def test_single_connection(params: dict) -> dict:
     auth_header = str(params.get("auth_header") or "").strip()
     resource_id = str(params.get("resource_id") or "").strip()
 
-    # ดึงคีย์จริงที่เก็บไว้ในระบบหากผู้ใช้ไม่ได้พิมพ์คีย์ใหม่ในฟอร์ม
+    # ดึงข้อมูลและคีย์จริงที่เก็บไว้ในตาราง api_connections (หรือ fallback จาก custom_connections เดิม)
+    db_saved = _lookup_db_connection(conn_id)
     ext = get_extended_settings()
-    saved_custom = next(
+    saved_custom = db_saved or next(
         (c for c in (ext.get("custom_connections") or []) if str(c.get("id", "")).lower() == conn_id),
         None,
     )
+    is_builtin_id = False
+    if saved_custom:
+        base_chk = conn_id.replace("emb_", "", 1) if conn_id.startswith("emb_") else conn_id
+        if base_chk in ("matcha", "openrouter", "groq", "gemini", "custom", "huggingface", "tavily", "datagoth"):
+            is_builtin_id = True
     if saved_custom:
         raw_url = raw_url or str(saved_custom.get("url") or "").strip()
         raw_key = raw_key or str(saved_custom.get("api_key") or "").strip()
@@ -547,7 +768,7 @@ def test_single_connection(params: dict) -> dict:
 
     # --- หมวดที่ 1: AI / LLM Gateway ---
     if category == "llm":
-        if base_id in ("matcha", "openrouter", "groq", "gemini", "custom") and not saved_custom:
+        if base_id in ("matcha", "openrouter", "groq", "gemini", "custom") and (not saved_custom or is_builtin_id):
             backup = dict(_OVERRIDES)
             try:
                 key_env_map = {
@@ -606,7 +827,7 @@ def test_single_connection(params: dict) -> dict:
 
     # --- หมวดที่ 2: Embedding Gateway ---
     if category == "embedding":
-        if base_id in ("huggingface", "matcha", "openrouter", "gemini", "custom") and not saved_custom:
+        if base_id in ("huggingface", "matcha", "openrouter", "gemini", "custom") and (not saved_custom or is_builtin_id):
             backup = dict(_OVERRIDES)
             try:
                 emb_env_map = {

@@ -1,0 +1,546 @@
+/* =========================================================================
+ * static/app.js — ส่วนที่ 1/5 (Part 1 of 5)
+ * State หลัก, CSS เสริม, API Helper (แปล Error 422), Dialogs, Markdown & SVG Chart Renderer, RBAC Helpers
+ * ========================================================================= */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+let authMode = "login";
+let allowPublicSignup = true;
+let kbAdminOnlyUpload = true;
+let requireAdminApproval = true;
+let emailCheckAvailable = true;
+let emailCheckTimer = null;
+
+let currentUser = null;
+let currentChatId = null;
+let chatsCache = [];
+let kbDocsCache = [];
+let kbBlockedCache = [];
+let kbActiveTab = "files";
+let kbPollTimer = null;
+let kbPageFiles = 1;
+let kbPageWeb = 1;
+const KB_PAGE_SIZE = 10;
+
+let autoCrawlEnabled = false;
+let autoCrawlIntervalHours = 24;
+let autoCrawlNextRunTs = null;
+
+let settingsCache = null;
+let usersCache = [];
+let busy = false;
+let activeStreamController = null;
+
+let qaRatingFilter = "all";
+let qaStatusFilter = "all";
+
+let brandingState = { app_name: "AI Agent", app_icon: "✦" };
+
+// ---------------------------------------------------------------
+// 1. สไตล์เสริมอัตโนมัติ (รองรับทั้ง Sprint 1, Sprint 2 และ Sprint 3)
+// ---------------------------------------------------------------
+function ensureExtraStyles() {
+  if ($("#phase2-extra-styles")) return;
+  const st = document.createElement("style");
+  st.id = "phase2-extra-styles";
+  st.textContent = `
+    .reg-name-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .email-status-hint { font-size: 12px; min-height: 16px; margin-top: -4px; }
+    .email-status-hint.ok { color: #15803d; }
+    .email-status-hint.err { color: #dc2626; }
+    .msg-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: var(--muted, #6b7280); }
+    .msg-footer-left, .msg-footer-right { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .route-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; }
+    .route-pill.kb, .route-pill.kb-hybrid { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    .route-pill.sql { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .route-pill.web { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .route-pill.data-api { background: #f3e8ff; color: #6d28d9; border-color: #ddd6fe; }
+    .cite-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .cite-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; font-size: 12px; background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; text-decoration: none; cursor: pointer; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cite-chip:hover { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+    .btn-msg-icon { padding: 2px 8px; font-size: 12px; border-radius: 6px; border: 1px solid var(--line, #e5e7eb); background: var(--surface, #fff); color: var(--muted, #6b7280); cursor: pointer; }
+    .btn-msg-icon:hover { background: #f3f4f6; color: #111827; }
+    .btn-msg-icon.active-up { background: #dcfce7; border-color: #86efac; color: #166534; font-weight: 600; }
+    .btn-msg-icon.active-down { background: #fee2e2; border-color: #fca5a5; color: #991b1b; font-weight: 600; }
+    .user-msg-actions { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; opacity: 0.3; transition: opacity 0.15s ease; }
+    .msg.user:hover .user-msg-actions, .user-msg-actions:focus-within { opacity: 1; }
+    .btn-user-act { padding: 2px 8px; font-size: 11.5px; border-radius: 6px; background: var(--surface, #fff); border: 1px solid var(--line, #e5e7eb); color: var(--muted, #6b7280); cursor: pointer; }
+    .btn-user-act:hover { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+    .btn-curate-kb { padding: 3px 10px; font-size: 12px; border-radius: 6px; background: #ecfdf5; border: 1px solid #6ee7b7; color: #047857; font-weight: 600; cursor: pointer; }
+    .btn-curate-kb:hover { background: #d1fae5; }
+    .web-confirm-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #f0f9ff; border: 1px solid #bae6fd; font-size: 13px; }
+    .role-badge { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+    .role-admin { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
+    .role-editor { background: #ede9fe; color: #6d28d9; border-color: #ddd6fe; }
+    .role-user { background: #f3f4f6; color: #374151; border-color: #d1d5db; }
+    .qa-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .qa-status-btn { padding: 3px 10px; font-size: 12px; font-weight: 600; border-radius: 999px; cursor: pointer; border: 1px solid transparent; }
+    .qa-status-btn.pending { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .qa-status-btn.resolved { background: #dcfce7; color: #166534; border-color: #86efac; }
+    .conn-cat-section { margin-top: 16px; border-top: 1px solid var(--line, #e5e7eb); padding-top: 12px; }
+    .conn-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .conn-cat-title { font-weight: 700; font-size: 14px; }
+    .conn-actions-box { display: inline-flex; align-items: center; gap: 6px; }
+    .conn-gear-btn { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line, #d1d5db); background: var(--surface, #fff); cursor: pointer; font-size: 13px; }
+    .conn-gear-btn:hover { background: #f3f4f6; }
+    .conn-gear-btn.danger-hover:hover { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+    .modal-dialog.xl { width: min(860px, 95vw); max-height: 90vh; overflow-y: auto; }
+    .inspect-summary-bar { padding: 10px 12px; border-radius: 8px; background: #18181b; color: #e4e4e7; font-size: 13px; border: 1px solid #3f3f46; }
+    .inspect-chunk-card { padding: 10px 12px; border-radius: 8px; background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; }
+    .inspect-chunk-head { display: flex; justify-content: space-between; font-size: 12px; color: #a1a1aa; margin-bottom: 6px; }
+    .inspect-chunk-body { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.55; }
+    .inspect-ok-box { padding: 14px; border-radius: 8px; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; font-size: 13px; }
+    .md-code-block { position: relative; margin: 8px 0; border-radius: 8px; background: #0f172a; color: #f8fafc; overflow: hidden; }
+    .md-code-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; background: #1e293b; font-size: 11.5px; color: #cbd5e1; }
+    .md-code-copy { padding: 2px 8px; font-size: 11px; border-radius: 4px; border: 1px solid #475569; background: transparent; color: #e2e8f0; cursor: pointer; }
+    .md-code-block pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; }
+    .md-table-wrap { overflow-x: auto; margin: 8px 0; }
+    .md-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    .md-table th, .md-table td { border: 1px solid #d1d5db; padding: 6px 10px; text-align: left; }
+    .md-table th { background: #f3f4f6; font-weight: 600; }
+    .svg-chart-card { margin: 10px 0; padding: 12px; border-radius: 10px; border: 1px solid #e2e8f0; background: #ffffff; color: #0f172a; }
+    .svg-chart-title { font-weight: 700; font-size: 14px; margin-bottom: 8px; text-align: center; }
+    .kb-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; font-size: 12.5px; }
+    .avatar-circle img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+  `;
+  document.head.appendChild(st);
+}
+
+// ---------------------------------------------------------------
+// 2. ตัวช่วยแปลง Error (ป้องกัน [object Object] 100%) และเรียก API
+// ---------------------------------------------------------------
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function fmtDate(ts) {
+  if (!ts) return "-";
+  const d = new Date(Number(ts) * 1000);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleString("th-TH", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function fmtBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(2)} MB`;
+}
+
+function formatApiErrorDetail(detail, status) {
+  if (!detail) return `ผิดพลาด (${status})`;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail.map((item) => {
+      if (typeof item === "string") return item;
+      const field = Array.isArray(item?.loc) ? String(item.loc[item.loc.length - 1] || "") : "";
+      const type = String(item?.type || "");
+      const msg = String(item?.msg || "");
+      if (field === "password" || field === "new_password") {
+        if (type.includes("too_short") || msg.includes("at least 8")) {
+          return "รหัสผ่านต้องมีความยาวอย่างน้อย 8 ตัวอักษร";
+        }
+        if (type.includes("too_long")) {
+          return "รหัสผ่านยาวเกินกำหนด (ไม่เกิน 128 ตัวอักษร)";
+        }
+      }
+      if (field === "username") {
+        return "ชื่อผู้ใช้ต้องมี 3–32 ตัวอักษร และใช้ได้เฉพาะ A-Z, a-z, 0-9, _ . -";
+      }
+      if (field === "email") return "รูปแบบอีเมลไม่ถูกต้อง";
+      if (field === "url") return "กรุณาระบุ URL ให้ถูกต้อง (เช่น https://...)";
+      if (field === "name") return "กรุณาระบุชื่อรายการเชื่อมต่อ (อย่างน้อย 2 ตัวอักษร)";
+      if (field === "source_url") return "กรุณาระบุแหล่งที่มาหรือ URL อ้างอิง";
+      if (field === "retrieved_date") return "กรุณาระบุวันที่ได้มาของข้อมูล";
+      return field ? `${field}: ${msg || "ข้อมูลไม่ถูกต้อง"}` : msg || "ข้อมูลที่กรอกไม่ถูกต้องตามเงื่อนไข";
+    });
+    return [...new Set(msgs.filter(Boolean))].join(" · ");
+  }
+  if (typeof detail === "object") {
+    return detail.message || detail.msg || JSON.stringify(detail);
+  }
+  return String(detail);
+}
+
+async function api(method, path, body) {
+  const opts = { method, credentials: "same-origin", headers: {} };
+  if (body instanceof FormData) {
+    opts.body = body;
+  } else if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(`/web${path}`, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(formatApiErrorDetail(data.detail, res.status));
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {}
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {}
+  ta.remove();
+  return ok;
+}
+
+// ---------------------------------------------------------------
+// 3. In-Page Modal Dialogs (แทน alert / confirm / prompt)
+// ---------------------------------------------------------------
+let _dialogResolve = null;
+
+function _openGenericDialog({ title = "แจ้งเตือน", message = "", showCancel = false, showInput = false, defaultValue = "", placeholder = "" }) {
+  return new Promise((resolve) => {
+    const modal = $("#modal-generic");
+    if (!modal) {
+      resolve(showInput ? defaultValue : true);
+      return;
+    }
+    _dialogResolve = { resolve, showInput };
+    $("#generic-title").textContent = title;
+    $("#generic-message").textContent = message;
+    const inpWrap = $("#generic-input-wrap");
+    const inp = $("#generic-input");
+    if (inpWrap && inp) {
+      inpWrap.hidden = !showInput;
+      inp.value = defaultValue || "";
+      inp.placeholder = placeholder || "";
+    }
+    if ($("#generic-cancel")) $("#generic-cancel").hidden = !showCancel;
+    modal.hidden = false;
+    setTimeout(() => {
+      if (showInput && inp) inp.focus();
+      else if ($("#generic-ok")) $("#generic-ok").focus();
+    }, 20);
+  });
+}
+
+function _closeGenericDialog(confirmed) {
+  const modal = $("#modal-generic");
+  if (modal) modal.hidden = true;
+  if (!_dialogResolve) return;
+  const { resolve, showInput } = _dialogResolve;
+  _dialogResolve = null;
+  if (!confirmed) {
+    resolve(showInput ? null : false);
+  } else {
+    resolve(showInput ? ($("#generic-input") ? $("#generic-input").value : "") : true);
+  }
+}
+
+function uiAlert(message, title = "แจ้งเตือน") {
+  return _openGenericDialog({ title, message, showCancel: false, showInput: false });
+}
+
+function uiConfirm(message, title = "ยืนยันการทำรายการ") {
+  return _openGenericDialog({ title, message, showCancel: true, showInput: false });
+}
+
+function uiPrompt(message, defaultValue = "", title = "กรอกข้อมูล", placeholder = "") {
+  return _openGenericDialog({ title, message, showCancel: true, showInput: true, defaultValue, placeholder });
+}
+
+// ---------------------------------------------------------------
+// 4. ตัวช่วยตรวจสิทธิ์ RBAC 3 ระดับ (Admin / Knowledge Editor / User)
+// ---------------------------------------------------------------
+function getUserRole(u = currentUser) {
+  if (!u) return "user";
+  if (u.is_admin || u.role === "admin") return "admin";
+  if (u.is_editor || u.role === "editor") return "editor";
+  return "user";
+}
+
+function isAdminUser(u = currentUser) {
+  return getUserRole(u) === "admin";
+}
+
+function canManageKbUser(u = currentUser) {
+  const r = getUserRole(u);
+  return r === "admin" || r === "editor";
+}
+
+function formatRoleLabel(u) {
+  const r = getUserRole(u);
+  if (r === "admin") return "Admin";
+  if (r === "editor") return "Knowledge Editor";
+  return "User";
+}
+
+function applyKbRbacUI() {
+  const canManage = canManageKbUser();
+  const canModifyKb = canManage || !kbAdminOnlyUpload;
+  if ($("#kb-upload-card")) $("#kb-upload-card").hidden = !canModifyKb;
+  if ($("#kb-readonly-banner")) $("#kb-readonly-banner").hidden = canModifyKb;
+  if ($("#app")) $("#app").classList.toggle("role-user-view", !canManage);
+
+  $$("#kb-view .kb-table th.col-name").forEach((th, idx) => {
+    if (!canManage) {
+      th.textContent = idx === 1 ? "รายการประกาศ" : "ชื่อไฟล์ / รายการ";
+    } else {
+      th.textContent = idx === 1 ? "หัวข้อประกาศ / ลิงก์ต้นฉบับ" : "ชื่อไฟล์";
+    }
+  });
+  $$("#kb-view .kb-table th.col-date").forEach((th) => {
+    th.textContent = canManage ? "วันที่" : "วันที่นำเข้า";
+  });
+}
+
+function guardSearchInputsAgainstAutofill() {
+  ["#kb-search", "#users-search"].forEach((sel) => {
+    const el = $(sel);
+    if (!el || el.dataset.autofillGuarded) return;
+    el.dataset.autofillGuarded = "1";
+    el.setAttribute("autocomplete", "off");
+    el.readOnly = true;
+    const unlock = () => {
+      el.readOnly = false;
+    };
+    el.addEventListener("focus", unlock);
+    el.addEventListener("mousedown", unlock);
+  });
+}
+
+// ---------------------------------------------------------------
+// 5. ตัวแปลง Markdown ปลอดภัย + ตาราง + กราฟ SVG อัตโนมัติ (```chart)
+// ---------------------------------------------------------------
+function renderSvgChartFromJson(rawJson) {
+  try {
+    const spec = JSON.parse(rawJson.trim());
+    const labels = Array.isArray(spec.labels) ? spec.labels.map(String) : [];
+    const values = Array.isArray(spec.values) ? spec.values.map((v) => Number(v) || 0) : [];
+    if (!labels.length || !values.length) return "";
+    const n = Math.min(labels.length, values.length);
+    const type = String(spec.type || "bar").toLowerCase();
+    const title = escapeHtml(spec.title || "แผนภูมิสรุปข้อมูล");
+    const colors = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#dc2626", "#0891b2", "#4f46e5", "#ea580c"];
+    const maxVal = Math.max(...values.slice(0, n), 1);
+
+    if (type === "pie") {
+      const total = values.slice(0, n).reduce((a, b) => a + Math.max(0, b), 0) || 1;
+      let acc = 0;
+      const slices = [];
+      const legends = [];
+      for (let i = 0; i < n; i++) {
+        const val = Math.max(0, values[i]);
+        const frac = val / total;
+        const startA = acc * 2 * Math.PI - Math.PI / 2;
+        acc += frac;
+        const endA = acc * 2 * Math.PI - Math.PI / 2;
+        const x1 = 100 + 80 * Math.cos(startA);
+        const y1 = 100 + 80 * Math.sin(startA);
+        const x2 = 100 + 80 * Math.cos(endA);
+        const y2 = 100 + 80 * Math.sin(endA);
+        const large = frac > 0.5 ? 1 : 0;
+        const col = colors[i % colors.length];
+        if (frac >= 0.999) {
+          slices.push(`<circle cx="100" cy="100" r="80" fill="${col}" />`);
+        } else if (frac > 0) {
+          slices.push(`<path d="M100,100 L${x1.toFixed(2)},${y1.toFixed(2)} A80,80 0 ${large},1 ${x2.toFixed(2)},${y2.toFixed(2)} Z" fill="${col}" />`);
+        }
+        legends.push(`<div style="font-size:12px;display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:2px;background:${col};display:inline-block"></span><span>${escapeHtml(labels[i])}: <strong>${val.toLocaleString()}</strong> (${(frac * 100).toFixed(1)}%)</span></div>`);
+      }
+      return `<div class="svg-chart-card"><div class="svg-chart-title">${title}</div><div style="display:flex;align-items:center;justify-content:center;gap:18px;flex-wrap:wrap"><svg width="200" height="200" viewBox="0 0 200 200">${slices.join("")}</svg><div style="display:flex;flex-direction:column;gap:4px">${legends.join("")}</div></div></div>`;
+    }
+
+    if (type === "hbar") {
+      const rowH = 32;
+      const h = n * rowH + 24;
+      const bars = [];
+      for (let i = 0; i < n; i++) {
+        const y = 12 + i * rowH;
+        const w = Math.max(2, Math.round((Math.max(0, values[i]) / maxVal) * 260));
+        const col = colors[i % colors.length];
+        bars.push(
+          `<text x="135" y="${y + 16}" text-anchor="end" font-size="12" fill="#334155">${escapeHtml(labels[i].slice(0, 18))}</text>` +
+          `<rect x="145" y="${y + 3}" width="${w}" height="20" rx="4" fill="${col}" />` +
+          `<text x="${152 + w}" y="${y + 17}" font-size="12" font-weight="600" fill="#0f172a">${values[i].toLocaleString()}</text>`
+        );
+      }
+      return `<div class="svg-chart-card"><div class="svg-chart-title">${title}</div><svg width="100%" viewBox="0 0 480 ${h}">${bars.join("")}</svg></div>`;
+    }
+
+    // bar / line แนวตั้ง
+    const w = Math.max(360, n * 68 + 60);
+    const h = 220;
+    const baseY = 175;
+    const elems = [`<line x1="40" y1="${baseY}" x2="${w - 20}" y2="${baseY}" stroke="#cbd5e1" />`];
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const cx = 65 + i * 64;
+      const bh = Math.max(2, Math.round((Math.max(0, values[i]) / maxVal) * 135));
+      const by = baseY - bh;
+      const col = colors[i % colors.length];
+      if (type === "line") {
+        pts.push(`${cx},${by}`);
+      } else {
+        elems.push(`<rect x="${cx - 18}" y="${by}" width="36" height="${bh}" rx="4" fill="${col}" />`);
+      }
+      elems.push(`<text x="${cx}" y="${by - 6}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f172a">${values[i].toLocaleString()}</text>`);
+      elems.push(`<text x="${cx}" y="${baseY + 18}" text-anchor="middle" font-size="11" fill="#475569">${escapeHtml(labels[i].slice(0, 10))}</text>`);
+    }
+    if (type === "line" && pts.length) {
+      elems.unshift(`<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="${pts.join(" ")}" />`);
+      pts.forEach((p) => {
+        const [px, py] = p.split(",");
+        elems.push(`<circle cx="${px}" cy="${py}" r="4" fill="#1d4ed8" />`);
+      });
+    }
+    return `<div class="svg-chart-card"><div class="svg-chart-title">${title}</div><div style="overflow-x:auto"><svg width="100%" viewBox="0 0 ${w} ${h}">${elems.join("")}</svg></div></div>`;
+  } catch (_) {
+    return "";
+  }
+}
+
+function formatInlineMarkdown(escapedText) {
+  return escapedText
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(https?:\/\/[^\s<)"']+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+
+function renderSafeMarkdown(rawText) {
+  const src = String(rawText ?? "");
+  if (!src.trim()) return "";
+
+  const blocks = [];
+  const tokenized = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = blocks.length;
+    const l = (lang || "").toLowerCase();
+    if (l === "chart") {
+      const svgHtml = renderSvgChartFromJson(code);
+      if (svgHtml) {
+        blocks.push(svgHtml);
+        return `@@MD_BLOCK_${idx}@@`;
+      }
+    }
+    blocks.push(
+      `<div class="md-code-block"><div class="md-code-head"><span>${escapeHtml(l || "code")}</span>` +
+      `<button type="button" class="md-code-copy" data-raw-code="${encodeURIComponent(code)}">📋 คัดลอกโค้ด</button></div>` +
+      `<pre><code>${escapeHtml(code)}</code></pre></div>`
+    );
+    return `@@MD_BLOCK_${idx}@@`;
+  });
+
+  const lines = tokenized.split(/\r?\n/);
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    const mTok = trimmed.match(/^@@MD_BLOCK_(\d+)@@$/);
+    if (mTok) {
+      out.push(blocks[Number(mTok[1])] || "");
+      i++;
+      continue;
+    }
+
+    // Markdown Table
+    if (trimmed.startsWith("|") && trimmed.endsWith("|") && i + 1 < lines.length && /^\|\s*:?-{2,}/.test(lines[i + 1].trim())) {
+      const parseCells = (rowStr) =>
+        rowStr
+          .trim()
+          .replace(/^\||\|$/g, "")
+          .split("|")
+          .map((c) => formatInlineMarkdown(escapeHtml(c.trim())));
+      const headers = parseCells(lines[i]);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
+        bodyRows.push(parseCells(lines[i]));
+        i++;
+      }
+      out.push(
+        `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>` +
+        `<tbody>${bodyRows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+      );
+      continue;
+    }
+
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      const lvl = Math.min(4, trimmed.match(/^#+/)[0].length);
+      const txt = formatInlineMarkdown(escapeHtml(trimmed.replace(/^#{1,4}\s+/, "")));
+      out.push(`<h${lvl} style="margin:10px 0 4px">${txt}</h${lvl}>`);
+      i++;
+      continue;
+    }
+
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${formatInlineMarkdown(escapeHtml(lines[i].trim().replace(/^[-*•]\s+/, "")))}</li>`);
+        i++;
+      }
+      out.push(`<ul style="margin:6px 0;padding-left:20px">${items.join("")}</ul>`);
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${formatInlineMarkdown(escapeHtml(lines[i].trim().replace(/^\d+\.\s+/, "")))}</li>`);
+        i++;
+      }
+      out.push(`<ol style="margin:6px 0;padding-left:22px">${items.join("")}</ol>`);
+      continue;
+    }
+
+    if (!trimmed) {
+      out.push("<div style='height:6px'></div>");
+      i++;
+      continue;
+    }
+
+    out.push(`<div>${formatInlineMarkdown(escapeHtml(line))}</div>`);
+    i++;
+  }
+
+  return out.join("");
+}
+
+function bindCodeCopyButtons(container) {
+  if (!container) return;
+  $$(".md-code-copy", container).forEach((btn) => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", async () => {
+      const raw = decodeURIComponent(btn.dataset.rawCode || "");
+      const ok = await copyTextToClipboard(raw);
+      if (ok) {
+        const orig = btn.textContent;
+        btn.textContent = "✓ คัดลอกแล้ว";
+        setTimeout(() => (btn.textContent = orig), 1500);
+      }
+    });
+  });
+}

@@ -84,6 +84,19 @@ CREATE TABLE IF NOT EXISTS documents (
     updated_at      REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_documents_sha ON documents(sha256);
+CREATE TABLE IF NOT EXISTS api_connections (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    category       TEXT NOT NULL DEFAULT 'llm',
+    url            TEXT NOT NULL DEFAULT '',
+    api_key        TEXT NOT NULL DEFAULT '',
+    api_type       TEXT NOT NULL DEFAULT 'OpenAI-Compatible Gateway',
+    default_model  TEXT NOT NULL DEFAULT '',
+    auth_header    TEXT NOT NULL DEFAULT '',
+    resource_id    TEXT NOT NULL DEFAULT '',
+    sort_order     INTEGER NOT NULL DEFAULT 100,
+    updated_at     REAL NOT NULL
+);
 """
 
 EXTENDED_META_DEFAULTS: dict[str, Any] = {
@@ -181,6 +194,24 @@ def init_fts_chunks_table(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _ensure_api_connections_table(c: sqlite3.Connection) -> None:
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS api_connections (
+            id             TEXT PRIMARY KEY,
+            name           TEXT NOT NULL,
+            category       TEXT NOT NULL DEFAULT 'llm',
+            url            TEXT NOT NULL DEFAULT '',
+            api_key        TEXT NOT NULL DEFAULT '',
+            api_type       TEXT NOT NULL DEFAULT 'OpenAI-Compatible Gateway',
+            default_model  TEXT NOT NULL DEFAULT '',
+            auth_header    TEXT NOT NULL DEFAULT '',
+            resource_id    TEXT NOT NULL DEFAULT '',
+            sort_order     INTEGER NOT NULL DEFAULT 100,
+            updated_at     REAL NOT NULL
+        )"""
+    )
+
+
 def _ensure_migrations(c: sqlite3.Connection) -> None:
     msg_cols = {r[1] for r in c.execute("PRAGMA table_info(messages)")}
     if msg_cols:
@@ -243,6 +274,7 @@ def _ensure_migrations(c: sqlite3.Connection) -> None:
 
     if doc_cols:
         _init_fts_table(c)
+    _ensure_api_connections_table(c)
 
 
 def ensure_phase2_columns() -> None:
@@ -895,3 +927,432 @@ def save_branding_config(app_name: str, app_icon: str) -> dict:
             (json.dumps(payload, ensure_ascii=False),),
         )
     return payload
+
+
+# ---------- Sprint 3: Dynamic API Connections (ตาราง api_connections ในฐานข้อมูล เพิ่ม/แก้ไข/ลบได้ทุกตัว) ----------
+def mask_secret_key(val: str | None) -> str:
+    if not val:
+        return ""
+    s = str(val).strip()
+    if len(s) < 6:
+        return "•" * len(s)
+    return s[:4] + "•" * 16 + s[-3:]
+
+
+def ensure_seeded_api_connections(conn: sqlite3.Connection | None = None) -> None:
+    """Seed รายการเชื่อมต่อเริ่มต้นจาก .env และ ext_custom_connections เดิมลงตาราง api_connections เพียงครั้งเดียว
+    หลังจาก Seed แล้ว Admin สามารถแก้ไขหรือลบออกได้ทุกรายการโดยไม่เด้งกลับมาอีก"""
+    def _seed(c: sqlite3.Connection) -> None:
+        _ensure_api_connections_table(c)
+        c.execute("CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT)")
+        already = c.execute("SELECT value FROM app_meta WHERE key = 'api_connections_seeded_v1'").fetchone()
+        if already:
+            return
+
+        now = time.time()
+        initial_rows = [
+            # 1) หมวด LLM
+            (
+                "matcha",
+                "Matcha (NT AI Gateway)",
+                "llm",
+                get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1") or "https://aigateway.ntictsolution.com/v1",
+                get_env("MATCHA_API_KEY", "") or "",
+                "Chat Completions / Vision OCR",
+                get_env("MATCHA_MODEL", "gpt-4o-mini") or "gpt-4o-mini",
+                "Authorization",
+                "",
+                10,
+                now,
+            ),
+            (
+                "openrouter",
+                "OpenRouter API",
+                "llm",
+                get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1") or "https://openrouter.ai/api/v1",
+                get_env("OPENROUTER_API_KEY", "") or "",
+                "Chat Completions",
+                get_env("OPENROUTER_MODEL", "openai/gpt-4o-mini") or "openai/gpt-4o-mini",
+                "Authorization",
+                "",
+                20,
+                now,
+            ),
+            (
+                "groq",
+                "Groq Cloud API",
+                "llm",
+                "https://api.groq.com/openai/v1",
+                get_env("GROQ_API_KEY", "") or "",
+                "Chat Completions",
+                get_env("GROQ_MODEL", "openai/gpt-oss-20b") or "openai/gpt-oss-20b",
+                "Authorization",
+                "",
+                30,
+                now,
+            ),
+            (
+                "gemini",
+                "Google Gemini API",
+                "llm",
+                "https://generativelanguage.googleapis.com",
+                get_env("GOOGLE_API_KEY", "") or "",
+                "Google Generative AI",
+                get_env("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash",
+                "",
+                "",
+                40,
+                now,
+            ),
+            (
+                "custom",
+                "Custom / Ollama API Gateway",
+                "llm",
+                get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1") or "http://localhost:11434/v1",
+                get_env("CUSTOM_API_KEY", "") or "",
+                "OpenAI-Compatible",
+                get_env("CUSTOM_MODEL", "gpt-4o-mini") or "gpt-4o-mini",
+                "Authorization",
+                "",
+                50,
+                now,
+            ),
+            # 2) หมวด Embedding
+            (
+                "emb_huggingface",
+                "HuggingFace Multilingual (Local CPU)",
+                "embedding",
+                "local://sentence-transformers",
+                "",
+                "Local Sentence-Transformers (No API Key)",
+                get_env("HF_EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+                or "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+                "",
+                "",
+                110,
+                now,
+            ),
+            (
+                "emb_matcha",
+                "Matcha Embedding Gateway",
+                "embedding",
+                get_env("MATCHA_BASE_URL", "https://aigateway.ntictsolution.com/v1") or "https://aigateway.ntictsolution.com/v1",
+                get_env("MATCHA_API_KEY", "") or "",
+                "OpenAI-Compatible Embeddings (/embeddings)",
+                get_env("MATCHA_EMBEDDING_MODEL", "Qwen3-Embedding-4B") or "Qwen3-Embedding-4B",
+                "Authorization",
+                "",
+                120,
+                now,
+            ),
+            (
+                "emb_openrouter",
+                "OpenRouter Embedding Gateway",
+                "embedding",
+                get_env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1") or "https://openrouter.ai/api/v1",
+                get_env("OPENROUTER_API_KEY", "") or "",
+                "OpenAI-Compatible Embeddings (/embeddings)",
+                get_env("OPENROUTER_EMBEDDING_MODEL", "openai/text-embedding-3-small") or "openai/text-embedding-3-small",
+                "Authorization",
+                "",
+                130,
+                now,
+            ),
+            (
+                "emb_gemini",
+                "Google Gemini Embeddings",
+                "embedding",
+                "https://generativelanguage.googleapis.com",
+                get_env("GOOGLE_API_KEY", "") or "",
+                "Google Embeddings API",
+                get_env("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001") or "models/gemini-embedding-001",
+                "",
+                "",
+                140,
+                now,
+            ),
+            (
+                "emb_custom",
+                "Custom / Ollama Embedding Gateway",
+                "embedding",
+                get_env("CUSTOM_BASE_URL", "http://localhost:11434/v1") or "http://localhost:11434/v1",
+                get_env("CUSTOM_API_KEY", "") or "",
+                "OpenAI-Compatible Embeddings (/embeddings)",
+                get_env("CUSTOM_EMBEDDING_MODEL", "bge-m3") or "bge-m3",
+                "Authorization",
+                "",
+                150,
+                now,
+            ),
+            # 3) หมวด Web Search
+            (
+                "tavily",
+                "Tavily Web Search & Crawling API",
+                "web_search",
+                get_env("TAVILY_BASE_URL", "https://api.tavily.com") or "https://api.tavily.com",
+                get_env("TAVILY_API_KEY", "") or "",
+                "Web Search / Crawling",
+                "",
+                "Authorization",
+                "",
+                210,
+                now,
+            ),
+            # 4) หมวด Data API
+            (
+                "datagoth",
+                "Data.go.th (ศูนย์กลางข้อมูลเปิดภาครัฐ CKAN API)",
+                "data_api",
+                get_env("DATAGOTH_BASE_URL", "https://opend.data.go.th/get-ckan/datastore_search")
+                or "https://opend.data.go.th/get-ckan/datastore_search",
+                get_env("DATAGOTH_API_KEY", "") or "",
+                "GET Request (Header: api-key)",
+                "",
+                "api-key",
+                get_env("DATAGOTH_RESOURCE_ID", "") or "",
+                310,
+                now,
+            ),
+        ]
+
+        c.executemany(
+            """INSERT OR IGNORE INTO api_connections
+               (id, name, category, url, api_key, api_type, default_model, auth_header, resource_id, sort_order, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            initial_rows,
+        )
+
+        # ย้ายรายการ Custom Connections เดิมที่เคยอยู่ใน app_meta (ext_custom_connections) เข้ามารวมในตารางเดียวกัน
+        ext = get_extended_settings(c)
+        for idx, cg in enumerate(ext.get("custom_connections") or [], start=1):
+            cid = str(cg.get("id") or "").strip()
+            if not cid:
+                continue
+            c.execute(
+                """INSERT OR IGNORE INTO api_connections
+                   (id, name, category, url, api_key, api_type, default_model, auth_header, resource_id, sort_order, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    cid,
+                    str(cg.get("name") or cid).strip(),
+                    str(cg.get("category") or "llm").strip().lower(),
+                    str(cg.get("url") or "").strip(),
+                    str(cg.get("api_key") or "").strip(),
+                    str(cg.get("api_type") or "OpenAI-Compatible Gateway").strip(),
+                    str(cg.get("default_model") or "").strip(),
+                    str(cg.get("auth_header") or "").strip(),
+                    str(cg.get("resource_id") or "").strip(),
+                    400 + idx,
+                    now,
+                ),
+            )
+
+        c.execute(
+            "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('api_connections_seeded_v1', '1')"
+        )
+
+    if conn is not None:
+        _seed(conn)
+    else:
+        with db() as c:
+            _seed(c)
+
+
+def list_api_connections(
+    category: str | None = None,
+    include_secret: bool = False,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict[str, Any]]:
+    """ดึงรายการการเชื่อมต่อทั้งหมดจากตาราง api_connections (ซ่อนคีย์จริงเป็น masked_key เว้นแต่ include_secret=True)"""
+    def _read(c: sqlite3.Connection) -> list[dict[str, Any]]:
+        ensure_seeded_api_connections(c)
+        if category:
+            rows = c.execute(
+                "SELECT * FROM api_connections WHERE category = ? ORDER BY sort_order ASC, updated_at ASC",
+                (category.strip().lower(),),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM api_connections ORDER BY sort_order ASC, updated_at ASC"
+            ).fetchall()
+
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            raw_k = r["api_key"] or ""
+            is_no_key = r["id"] == "emb_huggingface" or str(r["url"]).startswith("local://")
+            item: dict[str, Any] = {
+                "id": r["id"],
+                "name": r["name"],
+                "category": r["category"],
+                "url": r["url"],
+                "api_type": r["api_type"],
+                "default_model": r["default_model"] or "",
+                "auth_header": r["auth_header"] or "",
+                "resource_id": r["resource_id"] or "",
+                "has_key": True if is_no_key else bool(raw_k),
+                "no_key_needed": is_no_key,
+                "masked_key": "" if is_no_key else mask_secret_key(raw_k),
+                "can_delete": True,
+                "is_custom_added": True,
+            }
+            if include_secret:
+                item["api_key"] = raw_k
+            out.append(item)
+        return out
+
+    if conn is not None:
+        return _read(conn)
+    with db() as c:
+        return _read(c)
+
+
+def get_api_connection(
+    conn_id: str,
+    include_secret: bool = True,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any] | None:
+    """ค้นหาการเชื่อมต่อ 1 รายการตามรหัส id (รองรับเทียบทั้งชื่อตรงและ emb_<id>)"""
+    clean_id = (conn_id or "").strip().lower()
+    if not clean_id:
+        return None
+
+    def _find(c: sqlite3.Connection) -> dict[str, Any] | None:
+        ensure_seeded_api_connections(c)
+        row = c.execute(
+            "SELECT * FROM api_connections WHERE LOWER(id) = ? LIMIT 1",
+            (clean_id,),
+        ).fetchone()
+        if not row:
+            return None
+        raw_k = row["api_key"] or ""
+        is_no_key = row["id"] == "emb_huggingface" or str(row["url"]).startswith("local://")
+        item: dict[str, Any] = {
+            "id": row["id"],
+            "name": row["name"],
+            "category": row["category"],
+            "url": row["url"],
+            "api_type": row["api_type"],
+            "default_model": row["default_model"] or "",
+            "auth_header": row["auth_header"] or "",
+            "resource_id": row["resource_id"] or "",
+            "has_key": True if is_no_key else bool(raw_k),
+            "no_key_needed": is_no_key,
+            "masked_key": "" if is_no_key else mask_secret_key(raw_k),
+            "can_delete": True,
+            "is_custom_added": True,
+        }
+        if include_secret:
+            item["api_key"] = raw_k
+        return item
+
+    if conn is not None:
+        return _find(conn)
+    with db() as c:
+        return _find(c)
+
+
+def upsert_api_connection(
+    conn_id: str,
+    *,
+    name: str | None = None,
+    category: str | None = None,
+    url: str | None = None,
+    api_key: str | None = None,
+    api_type: str | None = None,
+    default_model: str | None = None,
+    auth_header: str | None = None,
+    resource_id: str | None = None,
+    sort_order: int | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """เพิ่มใหม่หรือแก้ไขการเชื่อมต่อในตาราง api_connections (ถ้า api_key มี '•' หรือเป็น None จะคงคีย์เดิมไว้)"""
+    clean_id = (conn_id or "").strip().lower()
+    if not clean_id:
+        raise ValueError("รหัสการเชื่อมต่อ (id) ห้ามว่าง")
+
+    def _write(c: sqlite3.Connection) -> dict[str, Any]:
+        ensure_seeded_api_connections(c)
+        existing = c.execute(
+            "SELECT * FROM api_connections WHERE LOWER(id) = ? LIMIT 1",
+            (clean_id,),
+        ).fetchone()
+        now = time.time()
+
+        if existing:
+            real_id = existing["id"]
+            new_name = name.strip() if (name is not None and name.strip()) else existing["name"]
+            new_cat = category.strip().lower() if (category is not None and category.strip()) else existing["category"]
+            new_url = url.strip() if (url is not None and url.strip()) else existing["url"]
+            new_type = api_type.strip() if (api_type is not None and api_type.strip()) else existing["api_type"]
+            new_model = default_model.strip() if default_model is not None else (existing["default_model"] or "")
+            new_hdr = auth_header.strip() if auth_header is not None else (existing["auth_header"] or "")
+            new_res = resource_id.strip() if resource_id is not None else (existing["resource_id"] or "")
+            new_key = existing["api_key"] or ""
+            if api_key is not None and "•" not in api_key:
+                if api_key.strip() != "":
+                    new_key = api_key.strip()
+
+            c.execute(
+                """UPDATE api_connections
+                   SET name = ?, category = ?, url = ?, api_key = ?, api_type = ?,
+                       default_model = ?, auth_header = ?, resource_id = ?, updated_at = ?
+                   WHERE id = ?""",
+                (new_name, new_cat, new_url, new_key, new_type, new_model, new_hdr, new_res, now, real_id),
+            )
+            return get_api_connection(real_id, include_secret=False, conn=c) or {}
+
+        cat_val = (category or "llm").strip().lower()
+        default_type = api_type.strip() if (api_type and api_type.strip()) else {
+            "llm": "OpenAI-Compatible LLM Gateway",
+            "embedding": "OpenAI-Compatible Embedding Gateway",
+            "web_search": "Web Search / Crawling API",
+            "data_api": f"Data API (GET Header: {auth_header or 'api-key'})",
+        }.get(cat_val, "OpenAI-Compatible Gateway")
+        clean_key = "" if (api_key is None or "•" in api_key) else api_key.strip()
+
+        c.execute(
+            """INSERT INTO api_connections
+               (id, name, category, url, api_key, api_type, default_model, auth_header, resource_id, sort_order, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                clean_id,
+                (name or clean_id).strip(),
+                cat_val,
+                (url or "").strip(),
+                clean_key,
+                default_type,
+                (default_model or "").strip(),
+                (auth_header or "").strip(),
+                (resource_id or "").strip(),
+                int(sort_order if sort_order is not None else 500),
+                now,
+            ),
+        )
+        return get_api_connection(clean_id, include_secret=False, conn=c) or {}
+
+    if conn is not None:
+        return _write(conn)
+    with db() as c:
+        return _write(c)
+
+
+def delete_api_connection(conn_id: str, conn: sqlite3.Connection | None = None) -> bool:
+    """ลบการเชื่อมต่อออกจากตาราง api_connections ถาวร (และลบออกจาก ext_custom_connections เดิมถ้ามี)"""
+    clean_id = (conn_id or "").strip().lower()
+    if not clean_id:
+        return False
+
+    def _del(c: sqlite3.Connection) -> bool:
+        ensure_seeded_api_connections(c)
+        cur = c.execute("DELETE FROM api_connections WHERE LOWER(id) = ?", (clean_id,))
+        ext = get_extended_settings(c)
+        old_custom = ext.get("custom_connections") or []
+        filtered = [item for item in old_custom if str(item.get("id", "")).lower() != clean_id]
+        if len(filtered) != len(old_custom):
+            save_extended_settings({"custom_connections": filtered}, conn=c)
+        return cur.rowcount > 0
+
+    if conn is not None:
+        return _del(conn)
+    with db() as c:
+        return _del(c)

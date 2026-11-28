@@ -1,0 +1,1018 @@
+
+/* =========================================================================
+ * static/app.js — ส่วนที่ 5/5 (Part 5 of 5 - Final)
+ * Users Management (RBAC 3 ระดับ + อนุมัติ + SMTP), Branding & Avatar,
+ * Event Listeners ทั้งระบบ และ Boot Sequence
+ * ========================================================================= */
+
+// ---------------------------------------------------------------
+// 16. แท็บ Users (RBAC 3 ระดับ: User / Knowledge Editor / Admin + อนุมัติ + SMTP)
+// ---------------------------------------------------------------
+function ensureUsersExtraControls() {
+  const policyList = $("#st-panel-users .conn-list");
+  if (policyList && !$("#row-req-approval")) {
+    const row = document.createElement("div");
+    row.id = "row-req-approval";
+    row.className = "conn-row";
+    row.innerHTML = `
+      <div>
+        <div class="conn-url">บังคับให้ Admin อนุมัติก่อนเข้าใช้งาน (Require Admin Approval)</div>
+        <div class="conn-meta">เมื่อเปิด ผู้สมัครใหม่ต้องรอให้ Admin กด '✓ อนุมัติ' หรือคลิกลิงก์อนุมัติจากอีเมลก่อนจึงจะล็อกอินได้</div>
+      </div>
+      <label class="switch" title="บังคับให้ Admin อนุมัติบัญชีใหม่">
+        <input type="checkbox" id="chk-require-approval" checked>
+        <span class="slider"></span>
+      </label>
+    `;
+    policyList.appendChild(row);
+    $("#chk-require-approval").addEventListener("change", async (e) => {
+      try {
+        const cur = settingsCache || (await api("GET", "/settings"));
+        const updated = await api("PUT", "/settings", {
+          ...collectSettingsPayload(),
+          allow_registration: $("#chk-allow-signup")?.checked ?? cur.allow_registration,
+          kb_admin_only: $("#chk-kb-admin-only")?.checked ?? cur.kb_admin_only,
+          require_admin_approval: e.target.checked,
+        });
+        requireAdminApproval = Boolean(updated.require_admin_approval);
+        settingsCache = updated;
+      } catch (err) {
+        uiAlert(err.message);
+      }
+    });
+  }
+
+  // การ์ดตั้งค่าอีเมลแจ้งเตือน SMTP (Google App Password)
+  const usersPanel = $("#st-panel-users");
+  if (usersPanel && !$("#smtp-config-card")) {
+    const card = document.createElement("div");
+    card.id = "smtp-config-card";
+    card.className = "conn-card";
+    card.style.marginTop = "12px";
+    card.innerHTML = `
+      <div class="st-head-between">
+        <div>
+          <div class="conn-title">✉️ ตั้งค่าอีเมลแจ้งเตือนอนุมัติสมาชิก (SMTP / Google App Password)</div>
+          <div class="conn-meta">ใช้ส่งอีเมลแจ้ง Admin เมื่อมีผู้สมัครใหม่ (พร้อมลิงก์คลิกอนุมัติทันที) และแจ้งผลให้ผู้สมัครทราบ</div>
+        </div>
+      </div>
+      <div class="reg-name-row" style="margin-top:10px">
+        <div class="st-row">
+          <label for="st-smtp-host">SMTP Host (เช่น smtp.gmail.com)</label>
+          <input id="st-smtp-host" type="text" placeholder="smtp.gmail.com">
+        </div>
+        <div class="st-row">
+          <label for="st-smtp-port">SMTP Port (587 = STARTTLS, 465 = SSL)</label>
+          <input id="st-smtp-port" type="number" value="587">
+        </div>
+      </div>
+      <div class="reg-name-row">
+        <div class="st-row">
+          <label for="st-smtp-user">SMTP Username (อีเมลผู้ส่ง)</label>
+          <input id="st-smtp-user" type="email" placeholder="yourname@gmail.com">
+        </div>
+        <div class="st-row">
+          <label for="st-smtp-pass">SMTP Password / Google App Password 16 หลัก</label>
+          <input id="st-smtp-pass" type="password" placeholder="เว้นว่างหากใช้รหัสเดิมที่บันทึกไว้">
+        </div>
+      </div>
+      <div class="reg-name-row">
+        <div class="st-row">
+          <label for="st-smtp-from">ชื่อ/อีเมลผู้ส่ง (From Address)</label>
+          <input id="st-smtp-from" type="text" placeholder="noreply@yourdomain.com">
+        </div>
+        <div class="st-row">
+          <label for="st-admin-notify-email">อีเมลหลักของ Admin สำหรับรับแจ้งเตือน</label>
+          <input id="st-admin-notify-email" type="text" placeholder="admin@yourdomain.com (คั่นหลายเมลด้วย ,)">
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+        <button type="button" id="btn-test-smtp" class="btn-secondary">📨 ทดสอบส่งอีเมล</button>
+        <button type="button" id="btn-save-smtp" class="primary">บันทึกตั้งค่า SMTP</button>
+      </div>
+    `;
+    const firstCard = usersPanel.querySelector(".conn-card");
+    if (firstCard) firstCard.insertAdjacentElement("afterend", card);
+    else usersPanel.prepend(card);
+
+    $("#btn-save-smtp").addEventListener("click", async () => {
+      const btn = $("#btn-save-smtp");
+      btn.disabled = true;
+      try {
+        const payload = {
+          ...collectSettingsPayload(),
+          smtp_host: $("#st-smtp-host").value.trim(),
+          smtp_port: Number($("#st-smtp-port").value || 587),
+          smtp_user: $("#st-smtp-user").value.trim(),
+          smtp_from: $("#st-smtp-from").value.trim(),
+          admin_notify_email: $("#st-admin-notify-email").value.trim(),
+        };
+        const rawPass = $("#st-smtp-pass").value.trim();
+        if (rawPass && !rawPass.includes("•")) payload.smtp_pass = rawPass;
+        const updated = await api("PUT", "/settings", payload);
+        populateSmtpSettingsFields(updated);
+        await uiAlert("บันทึกการตั้งค่าอีเมล SMTP เรียบร้อยแล้ว", "สำเร็จ ✓");
+      } catch (err) {
+        uiAlert(err.message, "บันทึก SMTP ไม่สำเร็จ");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("#btn-test-smtp").addEventListener("click", async () => {
+      const defTo = $("#st-admin-notify-email").value.split(",")[0].trim() || $("#st-smtp-user").value.trim();
+      const toEmail = await uiPrompt("ระบุอีเมลปลายทางสำหรับรับข้อความทดสอบ:", defTo, "📨 ทดสอบส่งอีเมล SMTP");
+      if (!toEmail || !toEmail.trim()) return;
+      const btn = $("#btn-test-smtp");
+      btn.disabled = true;
+      try {
+        const res = await api("POST", "/settings/test-smtp", { to_email: toEmail.trim() });
+        await uiAlert(res.message || "ส่งอีเมลทดสอบสำเร็จ", "✓ SMTP พร้อมใช้งาน");
+      } catch (err) {
+        uiAlert(err.message, "ส่งอีเมลไม่สำเร็จ");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // เพิ่มช่อง ชื่อจริง / นามสกุล ใน Modal เพิ่ม/แก้ไขผู้ใช้
+  const userForm = $("#form-user");
+  const uNameRow = $("#edit-user-username")?.closest(".st-row");
+  if (userForm && uNameRow && !$("#edit-user-fullname-row")) {
+    const row = document.createElement("div");
+    row.id = "edit-user-fullname-row";
+    row.className = "reg-name-row";
+    row.innerHTML = `
+      <div class="st-row">
+        <label for="edit-user-firstname">ชื่อจริง (First Name)</label>
+        <input id="edit-user-firstname" type="text" maxlength="80" placeholder="ชื่อจริง">
+      </div>
+      <div class="st-row">
+        <label for="edit-user-lastname">นามสกุล (Last Name)</label>
+        <input id="edit-user-lastname" type="text" maxlength="80" placeholder="นามสกุล">
+      </div>
+    `;
+    uNameRow.insertAdjacentElement("afterend", row);
+  }
+}
+
+function populateSmtpSettingsFields(s) {
+  if (!s) return;
+  ensureUsersExtraControls();
+  if ($("#chk-require-approval") && typeof s.require_admin_approval === "boolean") {
+    $("#chk-require-approval").checked = s.require_admin_approval;
+  }
+  if ($("#st-smtp-host")) $("#st-smtp-host").value = s.smtp_host || "";
+  if ($("#st-smtp-port")) $("#st-smtp-port").value = s.smtp_port || 587;
+  if ($("#st-smtp-user")) $("#st-smtp-user").value = s.smtp_user || "";
+  if ($("#st-smtp-from")) $("#st-smtp-from").value = s.smtp_from || "";
+  if ($("#st-admin-notify-email")) $("#st-admin-notify-email").value = s.admin_notify_email || "";
+  if ($("#st-smtp-pass")) {
+    $("#st-smtp-pass").value = "";
+    $("#st-smtp-pass").placeholder = s.smtp_has_pass
+      ? "ตั้งค่ารหัสผ่านไว้แล้ว (••••••••) — เว้นว่างหากไม่เปลี่ยน"
+      : "ระบุรหัสผ่าน SMTP หรือ Google App Password 16 หลัก";
+  }
+}
+
+async function loadUsers() {
+  if (!isAdminUser()) return;
+  ensureUsersExtraControls();
+  const data = await api("GET", "/users");
+  usersCache = data.users || [];
+  if ($("#chk-allow-signup") && typeof data.allow_registration === "boolean") {
+    $("#chk-allow-signup").checked = data.allow_registration;
+  }
+  if ($("#chk-kb-admin-only") && typeof data.kb_admin_only === "boolean") {
+    $("#chk-kb-admin-only").checked = data.kb_admin_only;
+  }
+  if ($("#chk-require-approval") && typeof data.require_admin_approval === "boolean") {
+    $("#chk-require-approval").checked = data.require_admin_approval;
+  }
+
+  const pendingCnt = usersCache.filter((u) => !u.is_approved).length;
+  if ($("#badge-users")) {
+    $("#badge-users").textContent = pendingCnt > 0 ? `${usersCache.length} (รออนุมัติ ${pendingCnt})` : String(usersCache.length);
+  }
+  if ($("#users-count-num")) $("#users-count-num").textContent = String(usersCache.length);
+  renderUsersTable();
+}
+
+function renderUsersTable() {
+  const tbody = $("#users-rows");
+  if (!tbody) return;
+  tbody.replaceChildren();
+
+  const q = (($("#users-search") && $("#users-search").value) || "").trim().toLowerCase();
+  const filtered = usersCache.filter((u) => {
+    if (!q) return true;
+    return (
+      String(u.username || "").toLowerCase().includes(q) ||
+      String(u.full_name || "").toLowerCase().includes(q) ||
+      String(u.email || "").toLowerCase().includes(q)
+    );
+  });
+
+  for (const u of filtered) {
+    const tr = document.createElement("tr");
+
+    // 1) Name + Avatar + ป้ายรออนุมัติ
+    const tdName = document.createElement("td");
+    const wrap = document.createElement("div");
+    wrap.style.display = "flex";
+    wrap.style.alignItems = "center";
+    wrap.style.gap = "10px";
+
+    const av = document.createElement("span");
+    av.className = "avatar-circle";
+    renderAvatarElement(av, u.avatar_url || "", (u.username || "U").slice(0, 2).toUpperCase());
+
+    const info = document.createElement("div");
+    const pendingBadge = !u.is_approved
+      ? ` <span class="kb-badge warn" style="background:#fef3c7;color:#92400e">⏳ รออนุมัติ</span>`
+      : "";
+    info.innerHTML = `
+      <div class="doc-title">${escapeHtml(u.full_name ? `${u.full_name} (${u.username})` : u.username)}${pendingBadge}</div>
+    `;
+    wrap.append(av, info);
+    tdName.appendChild(wrap);
+
+    // 2) Role (คลิกสลับ User -> Knowledge Editor -> Admin)
+    const tdRole = document.createElement("td");
+    const uRole = getUserRole(u);
+    const roleBtn = document.createElement("button");
+    roleBtn.type = "button";
+    const roleCls = uRole === "admin" ? "role-admin" : uRole === "editor" ? "role-editor" : "role-user";
+    roleBtn.className = `role-badge ${roleCls}`;
+    roleBtn.textContent = formatRoleLabel(u);
+    roleBtn.title = "คลิกเพื่อสลับสิทธิ์ (User → Knowledge Editor → Admin)";
+    roleBtn.addEventListener("click", async () => {
+      const nextRole = uRole === "user" ? "editor" : uRole === "editor" ? "admin" : "user";
+      try {
+        await api("PATCH", `/users/${u.id}`, { role: nextRole, is_admin: nextRole === "admin" });
+        await loadUsers();
+      } catch (err) {
+        uiAlert(err.message, "ไม่สามารถเปลี่ยนสิทธิ์ได้");
+      }
+    });
+    tdRole.appendChild(roleBtn);
+
+    // 3) Email
+    const tdEmail = document.createElement("td");
+    tdEmail.className = "meta";
+    tdEmail.textContent = u.email || "-";
+
+    // 4) Last Active
+    const tdActive = document.createElement("td");
+    tdActive.className = "meta";
+    tdActive.textContent = fmtDate(u.last_active);
+
+    // 5) Created at
+    const tdCreated = document.createElement("td");
+    tdCreated.className = "meta";
+    tdCreated.textContent = fmtDate(u.created_at);
+
+    // 6) Actions (อนุมัติ / แก้ไข / ลบ)
+    const tdAct = document.createElement("td");
+    tdAct.className = "col-act";
+    const actBox = document.createElement("div");
+    actBox.style.display = "inline-flex";
+    actBox.style.gap = "4px";
+
+    if (!u.is_approved) {
+      const appBtn = document.createElement("button");
+      appBtn.type = "button";
+      appBtn.className = "primary";
+      appBtn.style.padding = "3px 10px";
+      appBtn.style.fontSize = "12px";
+      appBtn.textContent = "✓ อนุมัติ";
+      appBtn.addEventListener("click", async () => {
+        appBtn.disabled = true;
+        try {
+          await api("PATCH", `/users/${u.id}`, { is_approved: true });
+          await loadUsers();
+        } catch (err) {
+          uiAlert(err.message, "อนุมัติไม่สำเร็จ");
+          appBtn.disabled = false;
+        }
+      });
+      actBox.appendChild(appBtn);
+    }
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "conn-gear-btn";
+    editBtn.title = "แก้ไขข้อมูลผู้ใช้และรหัสผ่าน";
+    editBtn.textContent = "✎";
+    editBtn.addEventListener("click", () => openUserModal(u));
+    actBox.appendChild(editBtn);
+
+    if (currentUser && u.id !== currentUser.id) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "conn-gear-btn danger-hover";
+      delBtn.title = "ลบบัญชีผู้ใช้นี้";
+      delBtn.textContent = "🗑";
+      delBtn.addEventListener("click", async () => {
+        const ok = await uiConfirm(`ยืนยันการลบบัญชีผู้ใช้ "${u.username}"?`, "ลบผู้ใช้งาน");
+        if (!ok) return;
+        try {
+          await api("DELETE", `/users/${u.id}`);
+          await loadUsers();
+        } catch (err) {
+          uiAlert(err.message, "ลบผู้ใช้ไม่สำเร็จ");
+        }
+      });
+      actBox.appendChild(delBtn);
+    }
+
+    tdAct.appendChild(actBox);
+    tr.append(tdName, tdRole, tdEmail, tdActive, tdCreated, tdAct);
+    tbody.appendChild(tr);
+  }
+}
+
+function openUserModal(u = null) {
+  ensureUsersExtraControls();
+  const modal = $("#modal-user");
+  if (!modal) return;
+  const isCreate = !u;
+
+  $("#modal-user-title").textContent = isCreate ? "+ Add User (เพิ่มผู้ใช้งานใหม่)" : `Edit User: ${u.username}`;
+  $("#edit-user-id").value = isCreate ? "" : String(u.id);
+  if ($("#edit-user-header")) $("#edit-user-header").hidden = isCreate;
+
+  if (!isCreate) {
+    renderAvatarElement($("#edit-user-avatar"), u.avatar_url || "", (u.username || "U").slice(0, 2).toUpperCase());
+    if ($("#edit-user-name-display")) $("#edit-user-name-display").textContent = u.full_name || u.username;
+    if ($("#edit-user-created-display")) $("#edit-user-created-display").textContent = `สร้างเมื่อ: ${fmtDate(u.created_at)}`;
+  }
+
+  $("#edit-user-role").value = isCreate ? "user" : getUserRole(u);
+  $("#edit-user-username").value = isCreate ? "" : u.username || "";
+  if ($("#edit-user-firstname")) $("#edit-user-firstname").value = isCreate ? "" : u.first_name || "";
+  if ($("#edit-user-lastname")) $("#edit-user-lastname").value = isCreate ? "" : u.last_name || "";
+  $("#edit-user-email").value = isCreate ? "" : u.email || "";
+
+  const pwInp = $("#edit-user-password");
+  pwInp.type = "password";
+  pwInp.value = "";
+  pwInp.required = isCreate;
+  pwInp.placeholder = isCreate ? "กำหนดรหัสผ่านเริ่มต้น (อย่างน้อย 8 ตัวอักษร)" : "เว้นว่างไว้หากไม่ต้องการเปลี่ยนรหัสผ่าน";
+
+  if ($("#btn-signout-devices")) $("#btn-signout-devices").hidden = isCreate;
+  modal.hidden = false;
+}
+
+// ---------------------------------------------------------------
+// 17. ระบบ Branding (ชื่อแอป/โลโก้) & โปรไฟล์ส่วนตัวของผู้ใช้ (Avatar / เปลี่ยนรหัสผ่าน)
+// ---------------------------------------------------------------
+function isImageUrl(val) {
+  const s = String(val || "").trim();
+  return s.startsWith("/web/avatars/") || s.startsWith("http://") || s.startsWith("https://") || s.startsWith("data:image/");
+}
+
+function renderAvatarElement(el, url, fallbackText = "U") {
+  if (!el) return;
+  el.replaceChildren();
+  if (isImageUrl(url)) {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = fallbackText;
+    el.appendChild(img);
+  } else {
+    el.textContent = fallbackText;
+  }
+}
+
+function applyBrandingToDOM() {
+  const name = brandingState.app_name || "AI Agent";
+  const icon = brandingState.app_icon || "✦";
+  document.title = `${name} Chat`;
+
+  const authH1 = $("#auth-form h1");
+  if (authH1) {
+    if (isImageUrl(icon)) {
+      authH1.innerHTML = `<img src="${escapeHtml(icon)}" alt="logo" style="width:32px;height:32px;border-radius:8px;vertical-align:middle;margin-right:6px;object-fit:cover"> ${escapeHtml(name)}`;
+    } else {
+      authH1.textContent = `${icon} ${name}`;
+    }
+  }
+
+  const sbLogo = $(".sb-logo");
+  if (sbLogo) {
+    if (isImageUrl(icon)) {
+      sbLogo.innerHTML = `<img src="${escapeHtml(icon)}" alt="logo" style="width:24px;height:24px;border-radius:6px;vertical-align:middle;margin-right:6px;object-fit:cover"><strong>${escapeHtml(name)}</strong>`;
+    } else {
+      sbLogo.innerHTML = `${escapeHtml(icon)} <strong>${escapeHtml(name)}</strong>`;
+    }
+  }
+
+  const emptyBox = $("#messages .empty");
+  if (emptyBox) renderEmptyWelcome();
+}
+
+async function loadPublicBranding() {
+  try {
+    const b = await api("GET", "/branding");
+    if (b && b.app_name) brandingState = b;
+    applyBrandingToDOM();
+  } catch (_) {}
+}
+
+function ensureAdminBrandingCard() {
+  if (!isAdminUser()) return;
+  const connPanel = $("#st-panel-connections");
+  if (!connPanel || $("#admin-branding-card")) return;
+
+  const card = document.createElement("div");
+  card.id = "admin-branding-card";
+  card.className = "conn-card";
+  card.style.marginBottom = "14px";
+  card.innerHTML = `
+    <div class="conn-title">🎨 ตั้งค่าชื่อระบบและโลโก้หน่วยงาน (System Branding)</div>
+    <div class="conn-sub">แสดงผลบนหน้าล็อกอิน แถบเมนูด้านซ้าย และหน้าต้อนรับ</div>
+    <div class="reg-name-row" style="margin-top:10px;align-items:end">
+      <div class="st-row">
+        <label for="brand-app-name">ชื่อระบบ (App Name)</label>
+        <input id="brand-app-name" type="text" maxlength="60" value="${escapeHtml(brandingState.app_name || "AI Agent")}">
+      </div>
+      <div class="st-row">
+        <label for="brand-app-icon">ไอคอนตัวอักษร หรือ URL โลโก้</label>
+        <div style="display:flex;gap:6px">
+          <input id="brand-app-icon" type="text" value="${escapeHtml(brandingState.app_icon || "✦")}" placeholder="✦ หรืออัปโหลดรูป">
+          <input id="brand-icon-file" type="file" accept="image/*" hidden>
+          <button type="button" id="btn-upload-brand-icon" class="btn-secondary" style="white-space:nowrap">🖼 อัปโหลดรูป</button>
+          <button type="button" id="btn-save-branding" class="primary" style="white-space:nowrap">บันทึก</button>
+        </div>
+      </div>
+    </div>
+  `;
+  connPanel.prepend(card);
+
+  $("#btn-upload-brand-icon").addEventListener("click", () => $("#brand-icon-file").click());
+  $("#brand-icon-file").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await api("POST", "/upload-avatar?kind=brand", fd);
+      $("#brand-app-icon").value = res.url;
+    } catch (err) {
+      uiAlert(err.message, "อัปโหลดโลโก้ไม่สำเร็จ");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  $("#btn-save-branding").addEventListener("click", async () => {
+    try {
+      const saved = await api("PUT", "/settings/branding", {
+        app_name: $("#brand-app-name").value.trim() || "AI Agent",
+        app_icon: $("#brand-app-icon").value.trim() || "✦",
+      });
+      brandingState = saved;
+      applyBrandingToDOM();
+      await uiAlert("บันทึกชื่อระบบและโลโก้เรียบร้อยแล้ว", "สำเร็จ ✓");
+    } catch (err) {
+      uiAlert(err.message, "บันทึก Branding ไม่สำเร็จ");
+    }
+  });
+}
+
+async function openMyProfileModal() {
+  if (!currentUser) return;
+  let modal = $("#modal-my-profile");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-my-profile";
+    modal.className = "modal-backdrop";
+    modal.hidden = true;
+    modal.innerHTML = `
+      <form id="form-my-profile" class="modal-dialog">
+        <div class="modal-head">
+          <span>👤 โปรไฟล์และการตั้งค่าบัญชีส่วนตัว</span>
+          <button type="button" id="close-my-prof" class="modal-close">✕</button>
+        </div>
+        <div class="user-modal-profile" style="align-items:center;gap:12px">
+          <div id="my-prof-avatar-preview" class="avatar-circle lg">U</div>
+          <div>
+            <div id="my-prof-username-lbl" class="user-modal-name"></div>
+            <input id="my-prof-file" type="file" accept="image/*" hidden>
+            <button type="button" id="btn-change-my-avatar" class="btn-secondary" style="font-size:12px;margin-top:4px">📷 เปลี่ยนรูปโปรไฟล์</button>
+          </div>
+        </div>
+        <input type="hidden" id="my-prof-avatar-url">
+        <div class="st-row">
+          <label for="my-prof-cur-pw">รหัสผ่านปัจจุบัน (กรอกเฉพาะเมื่อต้องการเปลี่ยนรหัสผ่านใหม่)</label>
+          <input id="my-prof-cur-pw" type="password" autocomplete="current-password">
+        </div>
+        <div class="st-row">
+          <label for="my-prof-new-pw">รหัสผ่านใหม่</label>
+          <input id="my-prof-new-pw" type="password" autocomplete="new-password" placeholder="เว้นว่างหากไม่เปลี่ยนรหัสผ่าน">
+        </div>
+        <div class="modal-foot">
+          <button type="button" id="cancel-my-prof" class="btn-secondary">ยกเลิก</button>
+          <button type="submit" class="primary">บันทึกโปรไฟล์</button>
+        </div>
+      </form>
+    `;
+    document.body.appendChild(modal);
+    const hide = () => (modal.hidden = true);
+    $("#close-my-prof").addEventListener("click", hide);
+    $("#cancel-my-prof").addEventListener("click", hide);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) hide();
+    });
+
+    $("#btn-change-my-avatar").addEventListener("click", () => $("#my-prof-file").click());
+    $("#my-prof-file").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      try {
+        const res = await api("POST", "/upload-avatar?kind=user", fd);
+        $("#my-prof-avatar-url").value = res.url;
+        renderAvatarElement($("#my-prof-avatar-preview"), res.url, (currentUser.username || "U").slice(0, 2).toUpperCase());
+      } catch (err) {
+        uiAlert(err.message, "อัปโหลดรูปไม่สำเร็จ");
+      } finally {
+        e.target.value = "";
+      }
+    });
+
+    $("#form-my-profile").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const updated = await api("PATCH", "/me/profile", {
+          avatar_url: $("#my-prof-avatar-url").value,
+          current_password: $("#my-prof-cur-pw").value,
+          new_password: $("#my-prof-new-pw").value,
+        });
+        currentUser.avatar_url = updated.avatar_url || "";
+        renderAvatarElement($("#user-avatar"), currentUser.avatar_url, (currentUser.username || "U").slice(0, 2).toUpperCase());
+        modal.hidden = true;
+        await uiAlert("บันทึกโปรไฟล์เรียบร้อยแล้ว", "สำเร็จ ✓");
+      } catch (err) {
+        uiAlert(err.message, "บันทึกไม่สำเร็จ");
+      }
+    });
+  }
+
+  try {
+    const prof = await api("GET", "/me/profile");
+    $("#my-prof-username-lbl").textContent = `${prof.username || currentUser.username} · ${formatRoleLabel(prof)}`;
+    $("#my-prof-avatar-url").value = prof.avatar_url || "";
+    $("#my-prof-cur-pw").value = "";
+    $("#my-prof-new-pw").value = "";
+    renderAvatarElement($("#my-prof-avatar-preview"), prof.avatar_url || "", (prof.username || "U").slice(0, 2).toUpperCase());
+    modal.hidden = false;
+  } catch (err) {
+    uiAlert(err.message);
+  }
+}
+
+// ---------------------------------------------------------------
+// 18. ผูก Event Listeners ทั้งระบบ & เริ่มต้นทำงาน (Boot Sequence)
+// ---------------------------------------------------------------
+function bindAllStaticListeners() {
+  // Dialog Generic
+  $("#form-generic")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    _closeGenericDialog(true);
+  });
+  $("#generic-cancel")?.addEventListener("click", () => _closeGenericDialog(false));
+  $("#generic-close")?.addEventListener("click", () => _closeGenericDialog(false));
+
+  // Auth Tabs & Submit
+  $("#tab-login")?.addEventListener("click", () => setAuthMode("login"));
+  $("#tab-register")?.addEventListener("click", () => setAuthMode("register"));
+  $("#auth-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("#auth-error");
+    if (errEl) errEl.textContent = "";
+    const username = ($("#username")?.value || "").trim();
+    const password = $("#password")?.value || "";
+
+    try {
+      if (authMode === "register") {
+        if (!emailCheckAvailable) {
+          if (errEl) errEl.textContent = "กรุณาตรวจสอบอีเมลให้ถูกต้องและไม่ซ้ำกับบัญชีที่มีอยู่";
+          return;
+        }
+        const res = await api("POST", "/register", {
+          username,
+          first_name: ($("#reg-first-name")?.value || "").trim(),
+          last_name: ($("#reg-last-name")?.value || "").trim(),
+          email: ($("#reg-email")?.value || "").trim(),
+          password,
+        });
+        if (res.pending_approval) {
+          await uiAlert(res.message || "ส่งคำขอสมัครสมาชิกแล้ว กรุณารอผู้ดูแลระบบอนุมัติ", "ส่งคำขอสำเร็จ ✓");
+          $("#password").value = "";
+          setAuthMode("login");
+          return;
+        }
+        await enterApp(res);
+      } else {
+        const user = await api("POST", "/login", { username, password });
+        await enterApp(user);
+      }
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+    }
+  });
+
+  // Sidebar & Navigation
+  $$(".sidebar-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => $("#sidebar")?.classList.toggle("collapsed"));
+  });
+  $("#new-chat")?.addEventListener("click", () => newChat());
+  $("#open-kb")?.addEventListener("click", () => openKbView());
+  $("#open-settings")?.addEventListener("click", () => openSettings());
+  $(".sb-user-info")?.addEventListener("click", () => openMyProfileModal());
+  if ($(".sb-user-info")) $(".sb-user-info").style.cursor = "pointer";
+
+  $("#logout")?.addEventListener("click", async () => {
+    try {
+      await api("POST", "/logout");
+    } catch (_) {}
+    currentUser = null;
+    currentChatId = null;
+    $("#app").hidden = true;
+    $("#auth").hidden = false;
+    await refreshAuthConfig();
+  });
+
+  // Composer Chat & Keyboard Shortcuts
+  const inp = $("#input");
+  inp?.addEventListener("input", () => {
+    inp.style.height = "auto";
+    inp.style.height = Math.min(inp.scrollHeight, 160) + "px";
+  });
+  inp?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("#composer")?.requestSubmit();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && activeStreamController) {
+      activeStreamController.abort();
+    }
+  });
+  $("#composer")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendMessage(inp?.value || "", false);
+  });
+  $("#stop-gen")?.addEventListener("click", () => {
+    if (activeStreamController) activeStreamController.abort();
+  });
+
+  // Knowledge Base Events
+  $$("#kb-view .kb-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setKbTab(btn.dataset.tab));
+  });
+  $("#kb-search")?.addEventListener("input", () => {
+    kbPageFiles = 1;
+    kbPageWeb = 1;
+    renderKbTables();
+  });
+  $("#kb-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (kbAdminOnlyUpload && !canManageKbUser()) {
+      $("#kb-msg").textContent = "เฉพาะ Admin และ Knowledge Editor เท่านั้นที่อัปโหลดเอกสารเข้าคลังความรู้กลางได้";
+      return;
+    }
+    const files = Array.from($("#kb-file")?.files || []);
+    if (!files.length) return;
+    const btn = $("#kb-submit");
+    btn.disabled = true;
+    $("#kb-msg").textContent = "";
+    try {
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append("file", f);
+        await api("POST", "/knowledge/upload", fd);
+      }
+      $("#kb-file").value = "";
+      await loadKb();
+    } catch (err) {
+      $("#kb-msg").textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#kb-crawl-btn")?.addEventListener("click", async () => {
+    const baseUrl = ($("#kb-crawl-url")?.value || "").trim();
+    if (!baseUrl) return;
+    const btn = $("#kb-crawl-btn");
+    btn.disabled = true;
+    $("#kb-msg").textContent = "";
+    try {
+      await api("POST", "/knowledge/crawl", { base_url: baseUrl });
+      await loadKb();
+    } catch (err) {
+      $("#kb-msg").textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#btn-save-autocrawl")?.addEventListener("click", async () => {
+    const enabled = Boolean($("#chk-auto-crawl")?.checked);
+    const interval = Number($("#sel-crawl-interval")?.value || 24) || 24;
+    const btn = $("#btn-save-autocrawl");
+    btn.disabled = true;
+    $("#kb-msg").textContent = "";
+    try {
+      const nextRun = enabled ? Math.floor(Date.now() / 1000) + interval * 3600 : null;
+      const updated = await api("PUT", "/knowledge/autocrawl-schedule", {
+        auto_crawl_enabled: enabled,
+        auto_crawl_interval_hours: interval,
+      });
+      autoCrawlEnabled = Boolean(updated.auto_crawl_enabled ?? enabled);
+      autoCrawlIntervalHours = Number(updated.auto_crawl_interval_hours || interval);
+      autoCrawlNextRunTs = updated.auto_crawl_next_run ?? nextRun;
+      renderAutoCrawlMeta(updated.auto_crawl_last_run);
+    } catch (err) {
+      $("#kb-msg").textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Settings Tabs & Models Form
+  $$(".st-main-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setSettingsTab(btn.dataset.stTab));
+  });
+  $("#st-llm-provider")?.addEventListener("change", toggleProviderBoxes);
+  $("#st-emb-provider")?.addEventListener("change", toggleProviderBoxes);
+  $("#st-ocr-provider")?.addEventListener("change", toggleProviderBoxes);
+  $("#st-search-mode")?.addEventListener("change", toggleProviderBoxes);
+
+  $("#st-preset-btn")?.addEventListener("click", () => {
+    if ($("#st-chunk-size")) $("#st-chunk-size").value = 500;
+    if ($("#st-chunk-overlap")) $("#st-chunk-overlap").value = 50;
+    if ($("#st-top-k")) $("#st-top-k").value = 5;
+  });
+
+  $("#st-test-ocr-btn")?.addEventListener("click", async () => {
+    const resBox = $("#st-test-ocr-res");
+    const btn = $("#st-test-ocr-btn");
+    btn.disabled = true;
+    try {
+      const r = await api("POST", "/settings/test", {
+        target: "ocr",
+        ocr_provider: $("#st-ocr-provider")?.value,
+        ocr_vision_model: $("#st-ocr-model")?.value,
+      });
+      if (resBox) {
+        resBox.hidden = false;
+        resBox.textContent = `✓ ${r.model} พร้อมใช้งาน (${r.ms} ms) — อ่านได้: "${r.reply}"`;
+      }
+    } catch (err) {
+      if (resBox) {
+        resBox.hidden = false;
+        resBox.textContent = `✕ ${err.message}`;
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#st-probe-btn")?.addEventListener("click", async () => {
+    const u = ($("#st-probe-url")?.value || "").trim();
+    if (!u) return;
+    const box = $("#st-probe-res");
+    const btn = $("#st-probe-btn");
+    btn.disabled = true;
+    try {
+      const r = await api("POST", "/settings/probe", { url: u });
+      if (box) {
+        box.hidden = false;
+        box.textContent = `✓ ตรวจสอบสำเร็จ: ${JSON.stringify(r)}`;
+      }
+    } catch (err) {
+      if (box) {
+        box.hidden = false;
+        box.textContent = `✕ ${err.message}`;
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#settings-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if ($("#st-msg")) $("#st-msg").textContent = "";
+    if ($("#st-ok")) $("#st-ok").hidden = true;
+    const btn = $("#st-save-btn");
+    if (btn) btn.disabled = true;
+    try {
+      const updated = await api("PUT", "/settings", collectSettingsPayload());
+      populateSettingsForm(updated);
+      if ($("#st-ok")) {
+        $("#st-ok").hidden = false;
+        $("#st-ok").textContent = "✓ บันทึกการตั้งค่าระบบและรีโหลด Agent เรียบร้อยแล้ว";
+      }
+    } catch (err) {
+      if ($("#st-msg")) $("#st-msg").textContent = err.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  const triggerRebuild = async () => {
+    const ok = await uiConfirm("ต้องการสั่งสร้างดัชนีเวกเตอร์ใหม่ทั้งหมด (Rebuild Online) ใช่หรือไม่?", "ยืนยันการ Rebuild");
+    if (!ok) return;
+    try {
+      const res = await api("POST", "/settings/rebuild");
+      await uiAlert(`ส่งเอกสารเข้าคิวสร้างเวกเตอร์ใหม่แล้ว ${res.queued || 0} รายการ`, "เริ่ม Rebuild แล้ว");
+      openKbView();
+    } catch (err) {
+      uiAlert(err.message, "สั่ง Rebuild ไม่สำเร็จ");
+    }
+  };
+  $("#st-rebuild-btn")?.addEventListener("click", triggerRebuild);
+  $("#st-force-rebuild")?.addEventListener("click", triggerRebuild);
+
+  // Connection Modal Events
+  const hideConnModal = () => {
+    if ($("#modal-conn")) $("#modal-conn").hidden = true;
+  };
+  $("#close-conn-modal")?.addEventListener("click", hideConnModal);
+  $("#cancel-conn-btn")?.addEventListener("click", hideConnModal);
+  $("#toggle-conn-key")?.addEventListener("click", () => {
+    const k = $("#conn-key");
+    if (k) k.type = k.type === "password" ? "text" : "password";
+  });
+
+  $("#test-conn-modal-btn")?.addEventListener("click", async () => {
+    const resEl = $("#modal-conn-test-res");
+    const btn = $("#test-conn-modal-btn");
+    btn.disabled = true;
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.textContent = "⏳ กำลังทดสอบการเชื่อมต่อ...";
+    }
+    try {
+      const r = await api("POST", "/settings/connections/test", {
+        conn_id: $("#conn-id")?.value || "",
+        category: $("#conn-category")?.value || "llm",
+        url: ($("#conn-url")?.value || "").trim(),
+        api_key: ($("#conn-key")?.value || "").trim(),
+        model: ($("#conn-model")?.value || "").trim(),
+        auth_header: ($("#conn-auth-header")?.value || "").trim(),
+        resource_id: ($("#conn-resource-id")?.value || "").trim(),
+      });
+      if (resEl) {
+        resEl.hidden = false;
+        resEl.textContent = `✓ สำเร็จ (${r.ms} ms): ${r.detail || r.model || "OK"}`;
+      }
+    } catch (err) {
+      if (resEl) {
+        resEl.hidden = false;
+        resEl.textContent = `✕ ${err.message}`;
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#form-conn")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cid = ($("#conn-id")?.value || "").trim();
+    const category = ($("#conn-category")?.value || "llm").trim();
+    const name = ($("#conn-name")?.value || "").trim();
+    const url = ($("#conn-url")?.value || "").trim();
+    const api_key = ($("#conn-key")?.value || "").trim();
+    const default_model = ($("#conn-model")?.value || "").trim();
+    const auth_header = ($("#conn-auth-header")?.value || "").trim();
+    const resource_id = ($("#conn-resource-id")?.value || "").trim();
+
+    try {
+      let updated;
+      if (!cid) {
+        updated = await api("POST", "/settings/connections", {
+          name: name || `${category.toUpperCase()} Gateway`,
+          category,
+          url,
+          api_key,
+          default_model,
+          auth_header,
+          resource_id,
+        });
+      } else {
+        updated = await api("PUT", `/settings/connections/${encodeURIComponent(cid)}`, {
+          name: name || undefined,
+          url: url || undefined,
+          api_key: api_key || undefined,
+          default_model,
+          auth_header,
+          resource_id,
+        });
+      }
+      hideConnModal();
+      populateSettingsForm(updated);
+    } catch (err) {
+      uiAlert(err.message, "บันทึกการเชื่อมต่อไม่สำเร็จ");
+    }
+  });
+
+  // Users Policy Switches & Modal Events
+  const savePolicyToggles = async () => {
+    try {
+      const updated = await api("PUT", "/settings", {
+        ...collectSettingsPayload(),
+        allow_registration: Boolean($("#chk-allow-signup")?.checked),
+        kb_admin_only: Boolean($("#chk-kb-admin-only")?.checked),
+      });
+      allowPublicSignup = Boolean(updated.allow_registration);
+      kbAdminOnlyUpload = Boolean(updated.kb_admin_only);
+      applyKbRbacUI();
+    } catch (err) {
+      uiAlert(err.message);
+    }
+  };
+  $("#chk-allow-signup")?.addEventListener("change", savePolicyToggles);
+  $("#chk-kb-admin-only")?.addEventListener("change", savePolicyToggles);
+  $("#users-search")?.addEventListener("input", renderUsersTable);
+  $("#btn-add-user")?.addEventListener("click", () => openUserModal(null));
+  $("#close-user-modal")?.addEventListener("click", () => {
+    if ($("#modal-user")) $("#modal-user").hidden = true;
+  });
+  $("#toggle-user-pw")?.addEventListener("click", () => {
+    const pw = $("#edit-user-password");
+    if (pw) pw.type = pw.type === "password" ? "text" : "password";
+  });
+
+  $("#btn-signout-devices")?.addEventListener("click", async () => {
+    const uid = $("#edit-user-id")?.value;
+    if (!uid) return;
+    try {
+      await api("PATCH", `/users/${uid}`, { sign_out_all: true });
+      await uiAlert("สั่งออกจากระบบทุกอุปกรณ์ของผู้ใช้นี้เรียบร้อยแล้ว", "สำเร็จ ✓");
+    } catch (err) {
+      uiAlert(err.message);
+    }
+  });
+
+  $("#form-user")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const uid = ($("#edit-user-id")?.value || "").trim();
+    const role = $("#edit-user-role")?.value || "user";
+    const is_admin = role === "admin";
+    const username = ($("#edit-user-username")?.value || "").trim();
+    const first_name = ($("#edit-user-firstname")?.value || "").trim();
+    const last_name = ($("#edit-user-lastname")?.value || "").trim();
+    const email = ($("#edit-user-email")?.value || "").trim();
+    const password = $("#edit-user-password")?.value || "";
+
+    try {
+      if (!uid) {
+        await api("POST", "/users", {
+          username,
+          first_name,
+          last_name,
+          email,
+          password,
+          role,
+          is_admin,
+        });
+      } else {
+        const body = { username, first_name, last_name, email, role, is_admin };
+        if (password.trim()) body.new_password = password.trim();
+        await api("PATCH", `/users/${uid}`, body);
+      }
+      if ($("#modal-user")) $("#modal-user").hidden = true;
+      await loadUsers();
+    } catch (err) {
+      uiAlert(err.message, "บันทึกข้อมูลผู้ใช้ไม่สำเร็จ");
+    }
+  });
+}
+
+// ---------------------------------------------------------------
+// 19. เริ่มต้นแอปพลิเคชันเมื่อโหลดหน้าเว็บเสร็จ
+// ---------------------------------------------------------------
+(async function boot() {
+  ensureExtraStyles();
+  ensureRegisterExtraFields();
+  bindAllStaticListeners();
+  await loadPublicBranding();
+
+  try {
+    const me = await api("GET", "/me");
+    await enterApp(me);
+  } catch (_) {
+    $("#app").hidden = true;
+    $("#auth").hidden = false;
+    await refreshAuthConfig();
+    setAuthMode("login");
+  }
+})();
