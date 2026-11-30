@@ -402,7 +402,12 @@ class KnowledgeBase:
         delete_doc_from_fts(doc_id)
 
         with db() as c:
+            try:
+                c.execute("DELETE FROM google_sheet_sources WHERE doc_id = ?", (doc_id,))
+            except Exception:
+                pass
             c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+
         if doc["stored_path"]:
             try:
                 os.remove(doc["stored_path"])
@@ -732,14 +737,13 @@ class KnowledgeBase:
         if not sheets:
             raise ExtractError("ไม่พบข้อมูลตารางในไฟล์ (ต้องมีแถวหัวคอลัมน์)")
         splitter, items, notes = self._splitter(), [], []
-        for idx, (label, header, rows) in enumerate(sheets, 1):
-            t = self.tables.create(doc_id, idx, filename, label, header, rows)
         from db import pop_pending_excel_dict, set_table_column_descriptions
         pending_dict = pop_pending_excel_dict(path) if path else {}
         norm_pending = {re.sub(r"[\s_]+", "", k.lower()): v for k, v in pending_dict.items()}
 
         for idx, (label, header, rows) in enumerate(sheets, 1):
             t = self.tables.create(doc_id, idx, filename, label, header, rows)
+
             if norm_pending:
                 matched_desc = {}
                 for col_n in t["columns"]:

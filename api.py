@@ -10,6 +10,7 @@ import threading
 import time
 import db
 import web
+import sheets_sync
 
 from fastapi.staticfiles import StaticFiles
 from db import init_db
@@ -190,9 +191,11 @@ async def lifespan(app: FastAPI):
     app.state.limiter = RateLimiter(int(get_env("RATE_LIMIT_PER_MIN", "30")))
     app.state.auth_limiter = RateLimiter(10)  # สมัคร/ล็อกอิน ไม่เกิน 10 ครั้งต่อนาทีต่อ IP
 
-    # 1. เตรียมฐานข้อมูลหลัก และสร้างตารางดัชนีคำค้น FTS5 สำหรับ Hybrid Search
+    # 1. เตรียมฐานข้อมูลหลัก และสร้างตารางดัชนีคำค้น FTS5 สำหรับ Hybrid Search + ตาราง Google Sheets
     init_db()
     _init_fts_if_available()
+    sheets_sync.ensure_sheets_table()
+    sheets_sync.ensure_sheets_sync_daemon(app)
 
     # 2. เริ่มต้นคลังความรู้ (KnowledgeBase) และสร้าง Agent
     kb = KnowledgeBase()
@@ -246,17 +249,15 @@ async def lifespan(app: FastAPI):
         app.state.agent.close()
         kb.close()
 
-
 app = FastAPI(title="AI Agent API", version="1.1", lifespan=lifespan)
+app.include_router(sheets_sync.sheets_router)
 app.include_router(web.router)
 app.include_router(web.pages)
 app.mount("/static", StaticFiles(directory=web.STATIC_DIR), name="static")
 
-
 class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64, pattern=SESSION_PATTERN)
     message: str = Field(min_length=1, max_length=2000)
-
 
 class ChatResponse(BaseModel):
     session_id: str

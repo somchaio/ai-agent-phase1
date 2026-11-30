@@ -19,8 +19,9 @@ from providers import env_bool, get_env
 log = logging.getLogger("agent-api")
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-ALLOWED = (".txt", ".md", ".markdown", ".pdf", ".docx", ".xlsx", ".csv", *IMAGE_EXTS)
+ALLOWED = (".txt", ".md", ".markdown", ".pdf", ".docx", ".pptx", ".html", ".htm", ".xlsx", ".csv", *IMAGE_EXTS)
 OLD_OFFICE = (".doc", ".xls", ".ppt")
+
 MIN_TEXT_CHARS = 20            # หน้า PDF ที่ดึงข้อความตรง ๆ ได้น้อยกว่านี้ ถือว่าเป็นภาพสแกน
 OCR_DPI = 200
 MAX_UNZIPPED = 200 * 1024 * 1024
@@ -502,7 +503,7 @@ def sniff(ext: str, head: bytes) -> None:
     ext = ext.lower()
     if ext == ".pdf":
         ok = b"%PDF" in head[:1024]
-    elif ext in (".docx", ".xlsx"):
+    elif ext in (".docx", ".xlsx", ".pptx"):
         ok = head.startswith(b"PK")
     elif ext == ".png":
         ok = head.startswith(b"\x89PNG\r\n\x1a\n")
@@ -1056,6 +1057,203 @@ def _extract_pdf(path: str, on_progress: Callable | None = None) -> Extracted:
     )
 
 
+def _iter_pptx_shapes(shapes):
+    """วนอ่านทุก Shape ในสไลด์ รวมถึง Shape ที่ถูกจัดกลุ่มซ้อนอยู่ข้างใน (GroupShape)"""
+    for shp in shapes:
+        if getattr(shp, "shape_type", None) == 6 or hasattr(shp, "shapes"):  # MSO_SHAPE_TYPE.GROUP == 6
+            yield from _iter_pptx_shapes(shp.shapes)
+        else:
+            yield shp
+
+
+def _extract_pptx(path: str, on_progress: Callable | None = None) -> Extracted:
+    _check_zip(path)
+    from pptx import Presentation
+
+    prs = Presentation(path)
+    total_slides = len(prs.slides)
+    max_slides = _int("MAX_PDF_PAGES", 300)
+    if total_slides > max_slides:
+        raise ExtractError(f"ไฟล์นำเสนอมี {total_slides} สไลด์ เกินกำหนด {max_slides} สไลด์")
+
+    sections: list[tuple[str, str]] = []
+    auto_tables: list = []
+    budget = [_int("MAX_SHEET_ROWS", 100000)]
+
+    for idx, slide in enumerate(prs.slides, start=1):
+        if on_progress:
+            on_progress("scan", idx - 1, total_slides, f"กำลังอ่านสไลด์ที่ {idx}/{total_slides}...")
+
+        slide_lines: list[str] = []
+        title_text = ""
+        if getattr(slide.shapes, "title", None) and slide.shapes.title.has_text_frame:
+            title_text = slide.shapes.title.text_frame.text.strip()
+            if title_text:
+                slide_lines.append(f"# {title_text}")
+
+        tbl_seq = 0
+        for shp in _iter_pptx_shapes(slide.shapes):
+            if getattr(shp, "has_table", False):
+                raw_tbl = []
+                for row in shp.table.rows:
+                    cells = []
+                    for cell in row.cells:
+                        c_txt = re.sub(r"\s+", " ", (cell.text or "")).strip()
+                        # ป้องกันเซลล์ที่ถูก Merge ซ้ำติดกันในแนวนอน
+                        if not cells or cells[-1] != c_txt or c_txt == "":
+                            cells.append(c_txt)
+                    if any(cells):
+                        raw_tbl.append(cells)
+
+                md_tbl = _rows_to_markdown_table(raw_tbl)
+                if md_tbl:
+                    slide_lines.append(md_tbl)
+                elif raw_tbl:
+                    for r in raw_tbl:
+                        slide_lines.append(" | ".join(c for c in r if c))
+
+                if len(raw_tbl) >= 3:
+                    parsed_tbl = _table_from_rows(raw_tbl, budget)
+                    if parsed_tbl:
+                        tbl_seq += 1
+                        lbl = f"สไลด์ที่ {idx}" + (f" ตาราง {tbl_seq}" if tbl_seq > 1 else "")
+                        auto_tables.append((lbl, *parsed_tbl))
+
+            elif getattr(shp, "has_text_frame", False):
+                if getattr(slide.shapes, "title", None) is not None and shp == slide.shapes.title:
+                    continue
+                paras = [p.text.strip() for p in shp.text_frame.paragraphs if p.text and p.text.strip()]
+                if paras:
+                    slide_lines.append("\n".join(paras))
+
+        # ดึงบันทึกผู้บรรยาย (Speaker Notes)
+        if getattr(slide, "has_notes_slide", False) and slide.notes_slide and slide.notes_slide.notes_text_frame:
+            notes_txt = slide.notes_slide.notes_text_frame.text.strip()
+            if notes_txt:
+                slide_lines.append(f"[บันทึกผู้บรรยาย]\n{notes_txt}")
+
+        cleaned = _fix_broken_thai_font("\n\n".join(slide_lines).strip())
+        if cleaned:
+            sections.append((f"สไลด์ที่ {idx}", cleaned))
+
+    if on_progress and total_slides:
+        on_progress("scan", total_slides, total_slides, f"อ่านครบ {total_slides} สไลด์แล้ว")
+
+    return Extracted(sections=sections, pages=total_slides, auto_tables=auto_tables)
+
+
+_HTML_NOISE_TAGS = (
+    "script", "style", "noscript", "svg", "canvas", "iframe",
+    "nav", "footer", "header", "aside", "form", "button", "dialog",
+)
+_HTML_NOISE_ATTR_RE = re.compile(
+    r"(?:^|[\s_-])(nav|navbar|menu|sidebar|side-bar|footer|cookie|popup|modal|breadcrumb|pagination|share|social|login|banner-ad)(?:$|[\s_-])",
+    re.I,
+)
+
+
+def extract_clean_html_content(raw_html: str) -> tuple[str, str, list]:
+    """สกัด (title, clean_markdown_text, auto_tables) จาก HTML ดิบ
+    โดยตัดแท็กส่วนเกินออกและรักษาโครงสร้างหัวข้อ + ตารางข้อมูล (ใช้ร่วมกับ Deep Crawler รอบที่ 2 ได้ทันที)"""
+    from bs4 import BeautifulSoup, Comment
+
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    title = ""
+    if soup.title and soup.title.string:
+        title = re.sub(r"\s+", " ", soup.title.string).strip()
+
+    for c in soup.find_all(string=lambda t: isinstance(t, Comment)):
+        c.extract()
+
+    for tag in soup.find_all(_HTML_NOISE_TAGS):
+        tag.decompose()
+
+    # ลบกล่องเมนูด้านข้าง/ส่วนท้ายที่ตั้งชื่อด้วย class หรือ id (ยกเว้นแท็กหลักอย่าง body/main/article)
+    for el in list(soup.find_all(True)):
+        if getattr(el, "attrs", None) is None or el.name in ("html", "body", "main", "article"):
+            continue
+        role = str(el.attrs.get("role") or "").lower()
+        if role in ("navigation", "banner", "contentinfo", "complementary", "search"):
+            el.decompose()
+            continue
+        cls_id = " ".join([*(el.attrs.get("class") or []), str(el.attrs.get("id") or "")])
+        if cls_id and _HTML_NOISE_ATTR_RE.search(cls_id):
+            # ป้องกันกรณีเว็บตั้ง class ที่ wrapper ใหญ่สุดจนเนื้อหาหายหมด
+            if len(el.get_text(strip=True)) < max(400, int(len(soup.get_text(strip=True)) * 0.75)):
+                el.decompose()
+
+    root = soup.find("main") or soup.find("article") or soup.body or soup
+    auto_tables: list = []
+    budget = [_int("MAX_SHEET_ROWS", 100000)]
+
+    # แปลง <table> ทุกตารางเป็น Markdown Table แทนที่ลงใน DOM และเก็บเข้า auto_tables
+    for t_idx, tbl in enumerate(list(root.find_all("table")), start=1):
+        if tbl.find_parent("table") is not None:
+            continue  # ข้ามตารางย่อยที่ซ้อนอยู่ข้างใน
+        raw_rows = []
+        for tr in tbl.find_all("tr"):
+            if tr.find_parent("table") != tbl:
+                continue
+            cells = [
+                re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).strip()
+                for cell in tr.find_all(["th", "td"], recursive=False)
+            ]
+            if any(cells):
+                raw_rows.append(cells)
+
+        md_tbl = _rows_to_markdown_table(raw_rows)
+        if len(raw_rows) >= 3:
+            parsed = _table_from_rows(raw_rows, budget)
+            if parsed:
+                auto_tables.append((f"ตาราง HTML ที่ {t_idx}", *parsed))
+
+        replacement_txt = f"\n\n{md_tbl}\n\n" if md_tbl else "\n" + "\n".join(" | ".join(r) for r in raw_rows) + "\n"
+        tbl.replace_with(replacement_txt)
+
+    # จัดรูปแบบหัวข้อและรายการย่อยให้อ่านง่ายก่อนดึงข้อความ
+    for h_tag in root.find_all(["h1", "h2", "h3", "h4"]):
+        h_txt = re.sub(r"\s+", " ", h_tag.get_text(" ", strip=True)).strip()
+        if h_txt:
+            lvl = int(h_tag.name[1])
+            h_tag.replace_with(f"\n\n{'#' * lvl} {h_txt}\n")
+
+    for li in root.find_all("li"):
+        li_txt = re.sub(r"\s+", " ", li.get_text(" ", strip=True)).strip()
+        if li_txt:
+            li.replace_with(f"\n- {li_txt}")
+
+    for br in root.find_all(["br", "p", "div", "section", "tr"]):
+        br.insert_after("\n")
+
+    raw_text = root.get_text()
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw_text.splitlines()]
+    compact_lines: list[str] = []
+    blank_streak = 0
+    for ln in lines:
+        if not ln:
+            blank_streak += 1
+            if blank_streak <= 1:
+                compact_lines.append("")
+        else:
+            blank_streak = 0
+            compact_lines.append(ln)
+
+    body_text = _fix_broken_thai_font("\n".join(compact_lines).strip())
+    if title and title not in body_text[:300]:
+        body_text = f"# {title}\n\n{body_text}".strip()
+
+    return title, body_text, auto_tables
+
+
+def _extract_html(path: str) -> Extracted:
+    with open(path, "rb") as f:
+        raw_html = _decode(f.read())
+    _, body_text, auto_tables = extract_clean_html_content(raw_html)
+    if not body_text.strip():
+        return Extracted([])
+    return Extracted(sections=[("เนื้อหาหน้าเว็บ", body_text)], pages=1, auto_tables=auto_tables)
+
+
 def extract_text(path: str, ext: str, on_progress: Callable | None = None) -> Extracted:
     ext = ext.lower()
     t0 = time.perf_counter()
@@ -1068,6 +1266,10 @@ def extract_text(path: str, ext: str, on_progress: Callable | None = None) -> Ex
             result = _extract_xlsx(path)
         elif ext == ".docx":
             result = _extract_docx(path)
+        elif ext == ".pptx":
+            result = _extract_pptx(path, on_progress=on_progress)
+        elif ext in (".html", ".htm"):
+            result = _extract_html(path)
         elif ext == ".pdf":
             result = _extract_pdf(path, on_progress=on_progress)
         elif ext in IMAGE_EXTS:

@@ -1,25 +1,3 @@
-........................................................................ [ 57%]
-.....................................................                    [100%]
-=============================== warnings summary ===============================
-tests/test_web.py::test_admin_approval_and_duplicate_email
-  /home/nahm/ai-agent-phase1/venv/lib/python3.12/site-packages/_pytest/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-34 (_delayed_fts_sync)
-  
-  Traceback (most recent call last):
-    File "/usr/lib/python3.12/threading.py", line 1073, in _bootstrap_inner
-      self.run()
-    File "/usr/lib/python3.12/threading.py", line 1010, in run
-      self._target(*self._args, **self._kwargs)
-    File "/home/nahm/ai-agent-phase1/web.py", line 1262, in _delayed_fts_sync
-      d = kb.get_document(doc_id)
-          ^^^^^^^^^^^^^^^^^^^^^^^
-    File "/home/nahm/ai-agent-phase1/knowledge.py", line 177, in get_document
-      row = c.execute(
-            ^^^^^^^^^^
-  sqlite3.OperationalError: no such table: documents
-  
-  Enable tracemalloc to get traceback where the object was allocated.
-  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
-    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-125 passed, 1 warning in 10.67s
+........................................................................ [ 55%]
+..........................................................               [100%]
+130 passed in 16.65s
