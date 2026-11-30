@@ -1257,12 +1257,15 @@ def _handle_kb_upload(request: Request, file: UploadFile, user: dict) -> dict:
     doc_id = kb.add_file(owner_id=user["id"], filename=filename, stored_path=path, size=size, sha256=digest)
 
     def _delayed_fts_sync():
-        for _ in range(20):
-            time.sleep(1.5)
-            d = kb.get_document(doc_id)
-            if not d or d.get("status") in ("ready", "failed"):
-                break
-        _sync_fts_from_kb(kb)
+        try:
+            for _ in range(20):
+                time.sleep(1.5)
+                d = kb.get_document(doc_id)
+                if not d or d.get("status") in ("ready", "failed"):
+                    break
+            _sync_fts_from_kb(kb)
+        except Exception:
+            return
 
     threading.Thread(target=_delayed_fts_sync, daemon=True).start()
     log.info("kb_upload", extra={"fields": {"user": user["id"], "ext": ext, "bytes": size}})
@@ -1462,12 +1465,15 @@ def knowledge_add_from_curated_text(
         pass
 
     def _delayed_fts_sync():
-        for _ in range(20):
-            time.sleep(1.0)
-            d = kb.get_document(doc_id)
-            if not d or d.get("status") in ("ready", "failed"):
-                break
-        _sync_fts_from_kb(kb)
+        try:
+            for _ in range(20):
+                time.sleep(1.0)
+                d = kb.get_document(doc_id)
+                if not d or d.get("status") in ("ready", "failed"):
+                    break
+            _sync_fts_from_kb(kb)
+        except Exception:
+            return
 
     threading.Thread(target=_delayed_fts_sync, daemon=True, name="curated-fts-sync").start()
     log.info("kb_curated_from_web", extra={"fields": {"user": user["id"], "doc_id": doc_id, "bytes": size}})

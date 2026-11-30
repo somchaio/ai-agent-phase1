@@ -106,6 +106,69 @@ function ensureExtraStyles() {
     #app.sidebar-collapsed { grid-template-columns: 60px 1fr !important; }
     #app.sidebar-collapsed #sidebar { width: 60px !important; min-width: 60px !important; padding-left: 8px; padding-right: 8px; }
     #app.sidebar-collapsed .sb-text, #app.sidebar-collapsed #chat-list { display: none !important; }
+    /* --- แถบสถานะ / ผลทดสอบ / คำแนะนำ: พื้นเขียวอ่อน ขอบเขียว ตัวอักษรหนาสีเขียวเข้ม --- */
+    #st-emb-preset-hint,
+    .st-test-res,
+    .st-probe-res,
+    #kb-live-banner:not(.warn-banner) {
+      background: #dcfce7 !important;
+      border: 1.5px solid #4ade80 !important;
+      color: #15803d !important;
+      font-weight: 700 !important;
+      border-radius: 8px !important;
+      padding: 8px 12px !important;
+    }
+    #kb-live-banner:not(.warn-banner) .kb-spinner {
+      border-color: #bbf7d0 !important;
+      border-top-color: #15803d !important;
+    }
+    #kb-crawl-status {
+      color: #15803d !important;
+      font-weight: 700 !important;
+      font-size: 13px !important;
+      margin-top: 6px !important;
+    }
+    /* กรณีทดสอบไม่ผ่าน (✕) ให้เป็นพื้นแดงอ่อน ตัวหนาสีแดง แยกจากสีเขียวชัดเจน */
+    .st-test-res.is-err,
+    .st-probe-res.is-err,
+    #kb-crawl-status.is-err {
+      background: #fee2e2 !important;
+      border-color: #f87171 !important;
+      color: #b91c1c !important;
+    }
+    #kb-crawl-status.is-err {
+      background: transparent !important;
+    }
+    /* --- จัดสัดส่วนตาราง Markdown ให้คอลัมน์ข้อความยาวกะทัดรัดและคลิกกางอ่านได้ --- */
+    .md-table-wrap { overflow-x: auto; max-width: 100%; border-radius: 8px; }
+    .md-table { width: max-content; min-width: 100%; border-collapse: collapse; }
+    .md-table th { white-space: nowrap; vertical-align: middle; }
+    .md-table td { vertical-align: top; }
+    .md-table td.col-compact { white-space: nowrap; }
+    .md-table td.col-long { min-width: 240px; max-width: 340px; }
+    .md-cell-clamp {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.45;
+      cursor: pointer;
+      position: relative;
+    }
+    .md-cell-clamp.expanded {
+      display: block;
+      -webkit-line-clamp: unset;
+      overflow: visible;
+    }
+    .md-cell-more-hint {
+      display: inline-block;
+      margin-top: 2px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #2563eb;
+      cursor: pointer;
+      user-select: none;
+    }
 
   `;
   document.head.appendChild(st);
@@ -599,7 +662,26 @@ function renderSafeMarkdown(rawText) {
 
       const headersHtml = rawHeaders.map((c) => `<th>${formatInlineMarkdown(escapeHtml(c))}</th>`).join("");
       const rowsHtml = rawBodyRows
-        .map((r) => `<tr>${r.map((c, ci) => `<td${ci > 0 && /^[\d,.\-+%฿\s]+$/.test(c) ? ' style="text-align:right;font-variant-numeric:tabular-nums"' : ""}>${formatInlineMarkdown(escapeHtml(c))}</td>`).join("")}</tr>`)
+        .map(
+          (r) =>
+            `<tr>${r
+              .map((c, ci) => {
+                const rawTxt = String(c || "").trim();
+                const formatted = formatInlineMarkdown(escapeHtml(rawTxt));
+                const isNumeric = ci > 0 && /^[\d,.\-+%฿\s]+$/.test(rawTxt) && !/\d{4}-\d{2}-\d{2}/.test(rawTxt);
+                if (isNumeric) {
+                  return `<td class="col-compact" style="text-align:right;font-variant-numeric:tabular-nums">${formatted}</td>`;
+                }
+                if (rawTxt.length > 65) {
+                  return `<td class="col-long"><div class="md-cell-clamp" title="คลิกเพื่อกางอ่านข้อความเต็ม / ย่อเก็บ">${formatted}</div><span class="md-cell-more-hint">▾ ดูเพิ่มเติม</span></td>`;
+                }
+                if (rawTxt.length <= 24) {
+                  return `<td class="col-compact">${formatted}</td>`;
+                }
+                return `<td style="min-width:130px;max-width:220px">${formatted}</td>`;
+              })
+              .join("")}</tr>`
+        )
         .join("");
 
       const autoSpec = extractChartSpecFromTable(rawHeaders, rawBodyRows);
@@ -688,6 +770,20 @@ function bindInteractiveCharts(container) {
           b.style.fontWeight = isAct ? "600" : "400";
         });
       });
+    });
+    // 3) คลิกกาง/ย่อข้อความในช่องตารางที่ยาวเกิน 2 บรรทัด
+    $$(".col-long", container).forEach((td) => {
+      if (td.dataset.clampBound) return;
+      td.dataset.clampBound = "1";
+      const clampBox = $(".md-cell-clamp", td);
+      const hint = $(".md-cell-more-hint", td);
+      if (!clampBox) return;
+      const toggle = () => {
+        const exp = clampBox.classList.toggle("expanded");
+        if (hint) hint.textContent = exp ? "▴ ย่อเก็บ" : "▾ ดูเพิ่มเติม";
+      };
+      clampBox.addEventListener("click", toggle);
+      if (hint) hint.addEventListener("click", toggle);
     });
   });
 
@@ -2688,6 +2784,132 @@ function ensureDynamicModelBoxes() {
   }
 }
 
+function getRecommendedEmbeddingPreset() {
+  const embProv = ($("#st-emb-provider")?.value || "huggingface").toLowerCase();
+  const modelMap = {
+    huggingface: $("#st-hf-emb")?.value || "",
+    matcha: $("#st-matcha-emb")?.value || "",
+    openrouter: $("#st-openrouter-emb")?.value || "",
+    gemini: $("#st-gemini-emb")?.value || "",
+    custom: $("#st-custom-emb")?.value || "",
+  };
+  const m = (modelMap[embProv] ?? ($("#st-dynamic-emb-model")?.value || "")).trim().toLowerCase();
+
+  if (m.includes("minilm") || (embProv === "huggingface" && !m.includes("bge") && !m.includes("e5-large"))) {
+    return {
+      size: 500,
+      overlap: 60,
+      topK: 5,
+      dist: 0.67,
+      reason: "MiniLM (Context สั้น ~128–256 tokens) เหมาะกับ Chunk กระชับ 500 ตัวอักษร เพื่อความแม่นยำสูงสุด",
+    };
+  }
+  if (m.includes("qwen3") || m.includes("qwen")) {
+    return {
+      size: 1000,
+      overlap: 150,
+      topK: 5,
+      dist: 0.70,
+      reason: "Qwen3-Embedding รองรับ Context ยาวและภาษาไทยดีเยี่ยม แนะนำ Chunk 1,000 / Overlap 150 / Max Dist 0.70",
+    };
+  }
+  if (m.includes("bge-m3") || m.includes("bge")) {
+    return {
+      size: 1000,
+      overlap: 150,
+      topK: 5,
+      dist: 0.68,
+      reason: "BGE-M3 รองรับสูงสุด 8,192 tokens แนะนำ Chunk 1,000 / Overlap 150 เพื่อเก็บตารางและย่อหน้าได้ครบ",
+    };
+  }
+  if (m.includes("text-embedding-3") || embProv === "openrouter") {
+    return {
+      size: 900,
+      overlap: 120,
+      topK: 5,
+      dist: 0.72,
+      reason: "OpenAI text-embedding-3 รองรับ 8,191 tokens แนะนำ Chunk 900 / Overlap 120 / Max Dist 0.72",
+    };
+  }
+  if (embProv === "gemini" || m.includes("gemini")) {
+    return {
+      size: 900,
+      overlap: 120,
+      topK: 5,
+      dist: 0.70,
+      reason: "Gemini Embedding รองรับ 2,048 tokens แนะนำ Chunk 900 / Overlap 120 / Max Dist 0.70",
+    };
+  }
+  return {
+    size: 800,
+    overlap: 100,
+    topK: 5,
+    dist: 0.70,
+    reason: "โมเดล Embedding ทั่วไป แนะนำ Chunk 800 / Overlap 100 / Top-K 5",
+  };
+}
+
+function updateEmbeddingPresetHintUI(autoApplyValues = false) {
+  const preset = getRecommendedEmbeddingPreset();
+  const presetBtn = $("#st-preset-btn");
+  if (presetBtn) {
+    presetBtn.textContent = `ใช้ค่าแนะนำ (${preset.size} / ${preset.overlap} / ${preset.topK})`;
+    presetBtn.title = `${preset.reason} (คลิกเพื่อเติมค่าลงช่องด้านล่างทันที)`;
+  }
+
+  // สร้างแถบคำแนะนำใต้ช่อง Chunk Size อัตโนมัติ
+  const row3 = $("#st-chunk-size")?.closest(".st-row-3");
+  if (row3) {
+    let hintEl = $("#st-emb-preset-hint");
+    if (!hintEl) {
+      hintEl = document.createElement("div");
+      hintEl.id = "st-emb-preset-hint";
+      hintEl.style.fontSize = "12px";
+      hintEl.style.padding = "6px 10px";
+      hintEl.style.marginTop = "6px";
+      hintEl.style.borderRadius = "7px";
+      // hintEl.style.background = "#eff6ff";
+      // hintEl.style.border = "1px solid #bfdbfe";
+      // hintEl.style.color = "#1e40af";
+      hintEl.style.background = "#dcfce7";
+      hintEl.style.border = "1.5px solid #4ade80";
+      hintEl.style.color = "#15803d";
+      hintEl.style.fontWeight = "700";
+
+      row3.insertAdjacentElement("afterend", hintEl);
+    }
+    hintEl.innerHTML = `💡 <strong>คำแนะนำสำหรับโมเดลนี้:</strong> ${escapeHtml(preset.reason)} (Max Distance แนะนำ: <strong>${preset.dist.toFixed(2)}</strong>)`;
+  }
+
+  if (autoApplyValues) {
+    if ($("#st-chunk-size")) $("#st-chunk-size").value = preset.size;
+    if ($("#st-chunk-overlap")) $("#st-chunk-overlap").value = preset.overlap;
+    if ($("#st-top-k")) $("#st-top-k").value = preset.topK;
+    if ($("#st-max-dist")) $("#st-max-dist").value = preset.dist;
+  }
+
+  // เช็กว่าเปลี่ยนโมเดล Embedding หรือขนาด Chunk ต่างจากดัชนีเดิมหรือไม่ เพื่อเตือนให้กดบันทึก + Rebuild
+  if (settingsCache && $("#st-rebuild-warn") && isAdminUser()) {
+    const curProv = ($("#st-emb-provider")?.value || "").toLowerCase();
+    const curModelMap = {
+      huggingface: $("#st-hf-emb")?.value || "",
+      matcha: $("#st-matcha-emb")?.value || "",
+      openrouter: $("#st-openrouter-emb")?.value || "",
+      gemini: $("#st-gemini-emb")?.value || "",
+      custom: $("#st-custom-emb")?.value || "",
+    };
+    const curModel = (curModelMap[curProv] ?? ($("#st-dynamic-emb-model")?.value || "")).trim();
+    const curTag = `${curProv}:${curModel}`;
+    const savedTag = String(settingsCache.active_embedding_id || "");
+    const changed =
+      Boolean(settingsCache.needs_rebuild) ||
+      (savedTag && curTag.toLowerCase() !== savedTag.toLowerCase()) ||
+      Number($("#st-chunk-size")?.value || 0) !== Number(settingsCache.chunk_size || 0) ||
+      Number($("#st-chunk-overlap")?.value || 0) !== Number(settingsCache.chunk_overlap || 0);
+    $("#st-rebuild-warn").hidden = !changed;
+  }
+}
+
 function toggleProviderBoxes() {
   ensureDynamicModelBoxes();
   const llmSel = $("#st-llm-provider");
@@ -2735,7 +2957,10 @@ function toggleProviderBoxes() {
   if ($("#st-hybrid-alpha-box") && $("#st-search-mode")) {
     $("#st-hybrid-alpha-box").hidden = $("#st-search-mode").value !== "hybrid";
   }
+
+  updateEmbeddingPresetHintUI(false);
 }
+
 
 function fillSelectOptions(selectEl, items, currentValue) {
   if (!selectEl) return;
@@ -3912,10 +4137,38 @@ function bindAllStaticListeners() {
   $("#st-ocr-provider")?.addEventListener("change", toggleProviderBoxes);
   $("#st-search-mode")?.addEventListener("change", toggleProviderBoxes);
 
+  $("#st-emb-provider")?.addEventListener("change", () => {
+    toggleProviderBoxes();
+    updateEmbeddingPresetHintUI(true);
+  });
+  ["#st-hf-emb", "#st-matcha-emb", "#st-openrouter-emb", "#st-gemini-emb", "#st-custom-emb", "#st-dynamic-emb-model"].forEach((sel) => {
+    document.addEventListener("change", (ev) => {
+      if (ev.target && ev.target.matches(sel)) updateEmbeddingPresetHintUI(true);
+    });
+    document.addEventListener("input", (ev) => {
+      if (ev.target && ev.target.matches(sel)) updateEmbeddingPresetHintUI(false);
+    });
+  });
+  ["#st-chunk-size", "#st-chunk-overlap"].forEach((sel) => {
+    $(sel)?.addEventListener("input", () => updateEmbeddingPresetHintUI(false));
+  });
+  $("#st-ocr-provider")?.addEventListener("change", toggleProviderBoxes);
+  $("#st-search-mode")?.addEventListener("change", toggleProviderBoxes);
+
   $("#st-preset-btn")?.addEventListener("click", () => {
-    if ($("#st-chunk-size")) $("#st-chunk-size").value = 500;
-    if ($("#st-chunk-overlap")) $("#st-chunk-overlap").value = 50;
-    if ($("#st-top-k")) $("#st-top-k").value = 5;
+    updateEmbeddingPresetHintUI(true);
+  });
+
+  // คลิกกาง/ย่อข้อความคอลัมน์ยาวแบบ Global Event Delegation (ทำงานได้กับทุกตาราง 100% ทั้งแชทเก่าและใหม่)
+  document.addEventListener("click", (ev) => {
+    const td = ev.target?.closest?.("td.col-long");
+    if (!td) return;
+    if (!ev.target.closest(".md-cell-clamp, .md-cell-more-hint")) return;
+    const clampBox = td.querySelector(".md-cell-clamp");
+    const hint = td.querySelector(".md-cell-more-hint");
+    if (!clampBox) return;
+    const exp = clampBox.classList.toggle("expanded");
+    if (hint) hint.textContent = exp ? "▴ ย่อเก็บ" : "▾ ดูเพิ่มเติม";
   });
 
   $("#st-test-ocr-btn")?.addEventListener("click", async () => {
