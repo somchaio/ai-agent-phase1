@@ -117,7 +117,6 @@ TABLE_PROMPT += """
 - เมื่อผู้ใช้ถามหา "รายละเอียด" ของเคสหรือรายการ หากในตารางมีคอลัมน์เนื้อหาสำคัญ เช่น รหัสเคส (CASE_ID), วันที่, หัวเรื่อง, Detail หรือรายละเอียดการจัดการเคส ต้อง SELECT คอลัมน์เหล่านั้นมาแสดงให้ครบเสมอ
 - เวลาแสดงตาราง Markdown จากผล query_table ห้ามตัดย่อข้อความในช่องด้วย '...' เอง ให้ใส่ข้อความที่ได้รับจาก query_table ลงในช่องตารางตามจริง (หน้าเว็บมีปุ่มย่อ/กางอ่านเพิ่มเติมให้อัตโนมัติแล้ว)"""
 
-
 DATA_API_PROMPT = """
 การดึงและแปลผลจาก API ข้อมูลเปิดภาครัฐ (Data.go.th / CKAN) และ Custom Data API:
 - เมื่อผู้ใช้ถามข้อมูลจากศูนย์กลางข้อมูลเปิดภาครัฐ (data.go.th / opend.data.go.th) หรือสั่งดึงข้อมูลจาก API ที่ผูกไว้ในระบบ:
@@ -125,6 +124,12 @@ DATA_API_PROMPT = """
   2. หากเป็นการถามข้อมูลจาก data.go.th และยังไม่ทราบรหัส resource_id ให้เรียก search_ckan_datasets(keyword=...) เพื่อค้นหาชุดข้อมูลและเลือก resource_id ที่ตรงที่สุด
   3. เรียก query_data_api(provider_id=..., resource_id=..., query=...) เพื่อดึงข้อมูล JSON จริงมาวิเคราะห์และแปลผล
 - นำข้อมูล JSON ที่ได้มาสรุปแปลผลเป็นภาษาไทยที่เข้าใจง่าย หากมีหลายรายการให้จัดเป็นตาราง Markdown และระบุแหล่งที่มาท้ายคำตอบเสมอ"""
+
+EXT_DB_PROMPT = """
+การคิวรีฐานข้อมูลภายนอกขององค์กรโดยตรง (External Database — Read-Only SQL):
+- หากคำถามตรงกับตารางใน [รายการฐานข้อมูลภายนอก (External DB) ที่เชื่อมต่ออยู่] ให้เรียก query_external_database(db_id=..., sql=...) เพื่อคำนวณหรือดึงข้อมูลด้วย SELECT ทันที
+- อ่าน "★คำอธิบาย" ของคอลัมน์และชนิดฐานข้อมูล (postgresql / mysql / mssql / sqlite) ก่อนเขียน SQL เพื่อให้ใช้ไวยากรณ์วันที่และเครื่องหมายครอบชื่อคอลัมน์ได้ถูกต้อง
+- คิวรีได้เฉพาะตารางที่อยู่ใน Allowlist ของ db_id นั้นเท่านั้น ห้ามเดาชื่อตารางอื่นนอก Allowlist"""
 
 ASK_WEB_MARK = "[[ASK_WEB]]"
 NOT_FOUND_TEXT = "ไม่พบข้อมูลดังกล่าวในเอกสาร"
@@ -408,10 +413,16 @@ def extract_citations_from_turn(messages_slice: list, answer_text: str = "", is_
                 url = um.group(0).rstrip(".,;)") if um else None
                 add_src(filename=fname or header, page=page, url=url, snippet=body)
 
-        # 2. สกัดจากตาราง SQL (ซ่อนรหัสตารางภายในและ Raw Snippet เมื่อเป็น User ทั่วไป)
-        if tname == "query_table" and raw.strip() and "error" not in raw[:40].lower():
+        # 2. สกัดจากตาราง SQL และฐานข้อมูลภายนอก (ซ่อนรหัสตารางภายในและ Raw Snippet เมื่อเป็น User ทั่วไป)
+        if tname in ("query_table", "query_external_database") and raw.strip() and "error" not in raw[:60].lower():
+            m_ext_hdr = re.match(r"\[แหล่งที่มา:\s*([^\]]+)\]", raw.strip())
             m_src_ans = re.search(r"แหล่งข้อมูล:\s*([^\n(]+)", answer_text)
-            src_fname = _hide_internal_table_ids(m_src_ans.group(1).strip()) if m_src_ans else "ข้อมูลตารางในคลังความรู้"
+            if m_ext_hdr:
+                src_fname = m_ext_hdr.group(1).strip()
+            elif m_src_ans:
+                src_fname = _hide_internal_table_ids(m_src_ans.group(1).strip())
+            else:
+                src_fname = "ข้อมูลตารางฐานข้อมูล"
             add_src(
                 filename=src_fname,
                 page="SQL Query" if is_privileged else "ตารางสรุปข้อมูล",
@@ -447,7 +458,7 @@ def map_ui_route(agent_chain: str, tools_used: list[str]) -> str:
     """แปลงชื่อ Agent และเครื่องมือที่ใช้ให้ตรงกับป้ายแสดงผลบน Frontend"""
     if any(t in tools_used for t in ("query_data_api", "search_ckan_datasets", "list_data_apis")):
         return "data-api"
-    if "query_table" in tools_used or "list_tables" in tools_used:
+    if any(t in tools_used for t in ("query_table", "list_tables", "query_external_database", "list_external_databases")):
         return "sql"
     if "research" in agent_chain or "web_search" in tools_used:
         return "web"
@@ -665,15 +676,15 @@ NOT_FOUND_REGEX = re.compile(
 )
 
 def _hide_internal_table_ids(text: str) -> str:
-    """ซ่อนชื่อตารางเทคนิคภายใน (เช่น t_a481fc75f9_1) ออกจากข้อความคำตอบของ User ทั่วไป"""
+    """ซ่อนชื่อตารางเทคนิคภายใน (เช่น t_a481fc75f9_1 หรือ db_a1b2c3d4) ออกจากข้อความคำตอบของ User ทั่วไป"""
     if not text:
         return text
     out = re.sub(r"\(\s*ตาราง\s*`?t_[0-9a-f]{8,12}_\d+`?\s*\)", "", text)
     out = re.sub(r"\[\s*ตาราง\s*`?t_[0-9a-f]{8,12}_\d+`?\s*\]", "", out)
     out = re.sub(r"ตาราง\s*`?t_[0-9a-f]{8,12}_\d+`?", "ข้อมูลตารางในเอกสาร", out)
     out = re.sub(r"`?\bt_[0-9a-f]{8,12}_\d+\b`?", "ตารางข้อมูล", out)
+    out = re.sub(r"`?\bdb_[0-9a-f]{8}\b`?", "ฐานข้อมูลองค์กร", out)
     return out
-
 
 def _make_worker(agent, ask_web: bool = False, extra_context_fn=None):
     def run(state: State) -> dict:
@@ -1122,13 +1133,17 @@ def build_agent(
             knowledge_file, get_embeddings(embedding_provider),
             persist_dir=chroma_dir, index_tag=embedding_id(embedding_provider),
         )
+    from external_db import describe_external_sources, make_external_db_tools
+
     hybrid_retriever = HybridRetrieverProxy(retriever)
     tools = {t.name: t for t in make_tools(hybrid_retriever)}
     tools.update({t.name: t for t in make_data_api_tools()})
+    tools.update({t.name: t for t in make_external_db_tools()})
 
     data_api_tool_names = ["list_data_apis", "search_ckan_datasets", "query_data_api"]
-    knowledge_tools = ["search_knowledge", *data_api_tool_names]
-    knowledge_prompt = KNOWLEDGE_PROMPT + DATA_API_PROMPT + CHART_PROMPT
+    ext_db_tool_names = ["list_external_databases", "query_external_database"]
+    knowledge_tools = ["search_knowledge", *data_api_tool_names, *ext_db_tool_names]
+    knowledge_prompt = KNOWLEDGE_PROMPT + DATA_API_PROMPT + EXT_DB_PROMPT + CHART_PROMPT
     if tables is not None:
         tools.update({t.name: t for t in make_table_tools(tables)})
         knowledge_tools += ["list_tables", "query_table"]
@@ -1189,48 +1204,54 @@ def build_agent(
             return {}
 
     def _live_sql_tables_context() -> str:
-        if "list_tables" not in tools:
-            return ""
+        sections_ctx: list[str] = []
+        if "list_tables" in tools:
+            try:
+                raw_cat = str(tools["list_tables"].invoke({}) or "").strip()
+                if raw_cat and "ยังไม่มีตาราง" not in raw_cat and "ไม่มีตาราง" not in raw_cat:
+                    from db import get_table_column_descriptions
+                    all_descs = get_table_column_descriptions()
+                    found_tnames = list(dict.fromkeys(re.findall(r"\b(t_[a-f0-9]+_\d+)\b", raw_cat)))
+                    profile_blocks = []
+                    for tname in found_tnames[:8]:
+                        s_map = _get_table_sample_map(tname)
+                        d_map = all_descs.get(tname) or {}
+                        norm_d = {re.sub(r"[\s_]+", "", k.lower()): v for k, v in d_map.items()}
+                        if not s_map and not norm_d:
+                            continue
+                        col_lines = []
+                        all_cols = list(dict.fromkeys([*s_map.keys(), *d_map.keys()]))
+                        for cn in all_cols[:60]:
+                            nk = re.sub(r"[\s_]+", "", cn.lower())
+                            desc_txt = d_map.get(cn) or norm_d.get(nk) or ""
+                            samp_txt = s_map.get(cn) or ""
+                            parts = []
+                            if desc_txt:
+                                parts.append(f"★คำอธิบาย: {desc_txt}")
+                            if samp_txt:
+                                parts.append(f"ตัวอย่างค่า: {samp_txt}")
+                            if parts:
+                                col_lines.append(f'  • "{cn}" -> {" | ".join(parts)}')
+                        if col_lines:
+                            profile_blocks.append(f"โปรไฟล์คอลัมน์ของ {tname}:\n" + "\n".join(col_lines))
+
+                    combined = raw_cat
+                    if profile_blocks:
+                        combined += "\n\n" + "\n\n".join(profile_blocks)
+                    if len(combined) > 7500:
+                        combined = combined[:7500] + "\n... (ดูเพิ่มเติมด้วย list_tables)"
+                    sections_ctx.append(f"[รายการตารางข้อมูล SQL ในระบบขณะนี้]:\n{combined}")
+            except Exception:
+                pass
+
         try:
-            raw_cat = str(tools["list_tables"].invoke({}) or "").strip()
-            if not raw_cat or "ยังไม่มีตาราง" in raw_cat or "ไม่มีตาราง" in raw_cat:
-                return ""
-
-            from db import get_table_column_descriptions
-            all_descs = get_table_column_descriptions()
-
-            found_tnames = list(dict.fromkeys(re.findall(r"\b(t_[a-f0-9]+_\d+)\b", raw_cat)))
-            profile_blocks = []
-            for tname in found_tnames[:8]:
-                s_map = _get_table_sample_map(tname)
-                d_map = all_descs.get(tname) or {}
-                norm_d = {re.sub(r"[\s_]+", "", k.lower()): v for k, v in d_map.items()}
-                if not s_map and not norm_d:
-                    continue
-                col_lines = []
-                all_cols = list(dict.fromkeys([*s_map.keys(), *d_map.keys()]))
-                for cn in all_cols[:60]:
-                    nk = re.sub(r"[\s_]+", "", cn.lower())
-                    desc_txt = d_map.get(cn) or norm_d.get(nk) or ""
-                    samp_txt = s_map.get(cn) or ""
-                    parts = []
-                    if desc_txt:
-                        parts.append(f"★คำอธิบาย: {desc_txt}")
-                    if samp_txt:
-                        parts.append(f"ตัวอย่างค่า: {samp_txt}")
-                    if parts:
-                        col_lines.append(f'  • "{cn}" -> {" | ".join(parts)}')
-                if col_lines:
-                    profile_blocks.append(f"โปรไฟล์คอลัมน์ของ {tname}:\n" + "\n".join(col_lines))
-
-            combined = raw_cat
-            if profile_blocks:
-                combined += "\n\n" + "\n\n".join(profile_blocks)
-            if len(combined) > 8500:
-                combined = combined[:8500] + "\n... (ดูเพิ่มเติมด้วย list_tables)"
-            return f"[รายการตารางข้อมูล SQL และโปรไฟล์คอลัมน์ในระบบขณะนี้]:\n{combined}"
+            ext_desc = describe_external_sources(include_samples=False)
+            if ext_desc and not ext_desc.startswith("ยังไม่มี"):
+                sections_ctx.append(f"[รายการฐานข้อมูลภายนอก (External DB) ที่เชื่อมต่ออยู่]:\n{ext_desc[:4000]}")
         except Exception:
-            return ""
+            pass
+
+        return "\n\n".join(sections_ctx)
 
     def worker(prompt: str, tool_names: list[str], ask_web: bool = False, extra_context_fn=None):
         agent = create_agent(model=llm, tools=[tools[n] for n in tool_names], system_prompt=prompt)
@@ -1244,9 +1265,10 @@ def build_agent(
             knowledge_prompt + ASK_WEB_PROMPT,
             knowledge_tools,
             ask_web=True,
-            extra_context_fn=_live_sql_tables_context if tables is not None else None,
+            extra_context_fn=_live_sql_tables_context,
         ),
     )
+
     builder.add_node(
         "research",
         worker(RESEARCH_PROMPT + DATA_API_PROMPT + CHART_PROMPT, ["get_current_time", "web_search", *data_api_tool_names]),

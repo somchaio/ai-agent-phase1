@@ -461,14 +461,24 @@ def make_data_api_tools() -> list:
     @tool
     def list_data_apis() -> str:
         """ดูรายชื่อ API Data Providers ทั้งหมดที่ตั้งค่าไว้ในระบบ (เช่น Data.go.th หรือ REST API หน่วยงานอื่น)
-        พร้อมรหัส provider_id, สถานะ API Key และค่าเริ่มต้น resource_id ควรเรียกก่อนใช้ query_data_api"""
+        พร้อมรหัส provider_id, คำแนะนำเมื่อไหร่ควรเรียกใช้ และพารามิเตอร์ค้นหาที่รองรับ ควรเรียกก่อนใช้ query_data_api"""
+        try:
+            from smart_api_chat import list_all_smart_api_configs
+            smart_cfgs = list_all_smart_api_configs()
+        except Exception:
+            smart_cfgs = {}
+
         provs = _load_configured_data_providers()
         lines = ["รายการ API Data Providers ที่พร้อมให้เรียกใช้:"]
         for pid, p in provs.items():
+            sc = smart_cfgs.get(pid) or {}
             key_status = "ตั้งค่า API Key แล้ว" if p["api_key"] else "ยังไม่ได้ตั้ง API Key"
+            method_lbl = sc.get("http_method") or "GET"
             res_note = f" | default resource_id: {p['resource_id']}" if p["resource_id"] else ""
+            desc_note = f"\n    • เมื่อไหร่ควรใช้: {sc['tool_description']}" if sc.get("tool_description") else ""
+            hint_note = f"\n    • พารามิเตอร์ที่รองรับ (ส่งใน params_json): {sc['param_hints']}" if sc.get("param_hints") else ""
             lines.append(
-                f"- provider_id='{pid}' : {p['name']} | URL: {p['url']} | Header: {p['auth_header']} ({key_status}){res_note}"
+                f"- provider_id='{pid}' : {p['name']} [{method_lbl}] | URL: {p['url']} | Header: {p['auth_header']} ({key_status}){res_note}{desc_note}{hint_note}"
             )
         return "\n".join(lines)
 
@@ -566,10 +576,29 @@ def make_data_api_tools() -> list:
                 "กรุณาใส่คีย์จาก https://opend.data.go.th ก่อนเรียกดึงตารางข้อมูล (แต่ยังสามารถค้นหารายชื่อชุดข้อมูลผ่าน search_ckan_datasets ได้)"
             )
 
-        headers = _build_auth_headers(cfg["api_key"], cfg["auth_header"])
-        safe_limit = max(1, min(int(limit or 20), 100))
+        try:
+            from smart_api_chat import (
+                apply_smart_json_mapping,
+                get_cached_api_response,
+                get_smart_api_config,
+                set_cached_api_response,
+            )
+            smart_cfg = get_smart_api_config(pid)
+        except Exception:
+            smart_cfg = {}
+            apply_smart_json_mapping = None
+            get_cached_api_response = lambda _k: None
+            set_cached_api_response = lambda _k, _v, _t=180: None
 
-        # ประกอบ URL และ Query Params ให้ยืดหยุ่นทั้ง CKAN และ REST API ทั่วไป
+        headers = _build_auth_headers(cfg["api_key"], cfg["auth_header"])
+        for hk, hv in (smart_cfg.get("extra_headers") or {}).items():
+            if hk and hv:
+                headers[str(hk).strip()] = str(hv).strip()
+
+        privileged = is_privileged_table_access()
+        max_cap = 100 if privileged else 10
+        safe_limit = max(1, min(int(limit or 20), max_cap))
+
         target_url = base_url.rstrip("/")
         if endpoint_path and endpoint_path.strip():
             ep = endpoint_path.strip()
@@ -577,7 +606,12 @@ def make_data_api_tools() -> list:
                 return "ไม่อนุญาตให้ระบุ URL เต็มใน endpoint_path กรุณาระบุเฉพาะ path ต่อท้าย Base URL เช่น '/items'"
             target_url = f"{target_url}/{ep.lstrip('/')}"
 
-        params: dict = {}
+        try:
+            _check_public_url(target_url)
+        except ValueError as e:
+            return f"URL ไม่ถูกต้องหรือไม่อนุญาตตามนโยบายความปลอดภัย: {e}"
+
+        params: dict = dict(smart_cfg.get("default_params") or {})
         if params_json and params_json.strip():
             try:
                 extra_p = json.loads(params_json)
@@ -612,27 +646,52 @@ def make_data_api_tools() -> list:
             if query and query.strip() and "q" not in params:
                 params["q"] = query.strip()
 
-        try:
-            resp = requests.get(target_url, headers=headers, params=params or None, timeout=25)
-            if resp.status_code in (401, 403):
-                return (
-                    f"API ปฏิเสธการเข้าถึง (HTTP {resp.status_code}) จาก {cfg['name']} — "
-                    f"กรุณาตรวจสอบ API Key และชื่อ Header ({cfg['auth_header']}) ในหน้า Connections"
-                )
-            resp.raise_for_status()
-        except requests.exceptions.RequestException as e:
-            return f"เรียกใช้งาน {cfg['name']} ({target_url}) ไม่สำเร็จ: {e}"
+        http_method = str(smart_cfg.get("http_method") or "GET").upper()
+        ttl_sec = int(smart_cfg.get("cache_ttl_sec", 180))
+        cache_key = f"{pid}|{http_method}|{target_url}|{json.dumps(params, sort_keys=True, ensure_ascii=False)}"
 
-        try:
-            data = resp.json()
-        except ValueError:
-            raw_txt = resp.text.strip()[:4000]
-            return f"[แหล่งที่มา: {cfg['name']} ({resp.url})]\n{raw_txt}"
+        data = get_cached_api_response(cache_key) if ttl_sec > 0 else None
+        if data is None:
+            try:
+                if http_method == "POST":
+                    resp = requests.post(target_url, headers=headers, json=params or {}, timeout=25)
+                else:
+                    resp = requests.get(target_url, headers=headers, params=params or None, timeout=25)
+                if resp.status_code in (401, 403):
+                    return (
+                        f"API ปฏิเสธการเข้าถึง (HTTP {resp.status_code}) จาก {cfg['name']} — "
+                        f"กรุณาตรวจสอบ API Key และชื่อ Header ({cfg['auth_header']}) ในหน้า Connections"
+                    )
+                resp.raise_for_status()
+            except requests.exceptions.RequestException as e:
+                return f"เรียกใช้งาน {cfg['name']} ({target_url}) ไม่สำเร็จ: {e}"
 
-        if isinstance(data, dict) and data.get("success") is False:
-            return f"API ตอบกลับว่าไม่สำเร็จ: {json.dumps(data.get('error'), ensure_ascii=False)}"
+            try:
+                data = resp.json()
+            except ValueError:
+                raw_txt = resp.text.strip()[:4000]
+                if not privileged:
+                    raw_txt = _mask_pii_in_text_patterns(raw_txt)
+                return f"[แหล่งที่มา: {cfg['name']} ({resp.url})]\n{raw_txt}"
 
-        formatted = _compact_json_records(data, max_rows=safe_limit)
+            if isinstance(data, dict) and data.get("success") is False:
+                return f"API ตอบกลับว่าไม่สำเร็จ: {json.dumps(data.get('error'), ensure_ascii=False)}"
+            if ttl_sec > 0:
+                set_cached_api_response(cache_key, data, ttl_sec)
+
+        root_p = str(smart_cfg.get("json_root_path") or "").strip()
+        sel_f = smart_cfg.get("selected_fields") or []
+        if apply_smart_json_mapping is not None and (root_p or sel_f or not privileged):
+            formatted = apply_smart_json_mapping(
+                data,
+                json_root_path=root_p,
+                selected_fields=sel_f,
+                max_rows=safe_limit,
+                mask_pii=not privileged,
+            )
+        else:
+            formatted = _compact_json_records(data, max_rows=safe_limit)
         return f"[แหล่งที่มา: {cfg['name']} ({target_url})]\n{formatted}"
+
 
     return [list_data_apis, search_ckan_datasets, query_data_api]

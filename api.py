@@ -11,6 +11,8 @@ import time
 import db
 import web
 import sheets_sync
+import external_db
+import smart_api_chat
 
 from fastapi.staticfiles import StaticFiles
 from db import init_db
@@ -196,6 +198,8 @@ async def lifespan(app: FastAPI):
     _init_fts_if_available()
     sheets_sync.ensure_sheets_table()
     sheets_sync.ensure_sheets_sync_daemon(app)
+    external_db.ensure_ext_db_table()
+    smart_api_chat.ensure_round4_schema()
 
     # 2. เริ่มต้นคลังความรู้ (KnowledgeBase) และสร้าง Agent
     kb = KnowledgeBase()
@@ -251,6 +255,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Agent API", version="1.1", lifespan=lifespan)
 app.include_router(sheets_sync.sheets_router)
+app.include_router(external_db.ext_db_router)
+app.include_router(smart_api_chat.smart_router)
 app.include_router(web.router)
 app.include_router(web.pages)
 app.mount("/static", StaticFiles(directory=web.STATIC_DIR), name="static")

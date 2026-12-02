@@ -601,7 +601,7 @@ def _own_chat(conn, chat_id: str, user_id: int):
 def _agent_to_route(agent_str: str, tools_list: list[str]) -> str:
     if any(t in tools_list for t in ("query_data_api", "search_ckan_datasets", "list_data_apis")):
         return "data-api"
-    if "query_table" in tools_list or "list_tables" in tools_list:
+    if any(t in tools_list for t in ("query_table", "list_tables", "query_external_database", "list_external_databases")):
         return "sql"
     if "research" in agent_str or "web_search" in tools_list:
         return "web"
@@ -609,24 +609,32 @@ def _agent_to_route(agent_str: str, tools_list: list[str]) -> str:
         return "kb-hybrid" if get_extended_settings().get("search_mode") == "hybrid" else "kb"
     return agent_str or "direct"
 
-
 class SendRequest(BaseModel):
     chat_id: str | None = Field(default=None, pattern=CHAT_ID_PATTERN)
     message: str = Field(min_length=1, max_length=4000)
     allow_web: bool = False
 
-
 class RenameRequest(BaseModel):
     title: str = Field(min_length=1, max_length=80)
 
-
 @router.get("/chats")
 def list_chats(user: dict = Depends(current_user)) -> list[dict]:
+    from smart_api_chat import ensure_round4_schema
+    ensure_round4_schema()
     with db() as c:
-        rows = c.execute("SELECT id, title, updated_at FROM chats WHERE user_id = ? "
-                         "ORDER BY updated_at DESC", (user["id"],)).fetchall()
-    return [dict(r) for r in rows]
-
+        rows = c.execute(
+            "SELECT id, title, updated_at, COALESCE(is_pinned, 0) AS is_pinned, "
+            "COALESCE(folder_name, '') AS folder_name "
+            "FROM chats WHERE user_id = ? "
+            "ORDER BY COALESCE(is_pinned, 0) DESC, updated_at DESC",
+            (user["id"],),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["is_pinned"] = bool(d.get("is_pinned"))
+        out.append(d)
+    return out
 
 @router.get("/chats/{chat_id}/messages")
 def chat_messages(chat_id: str, user: dict = Depends(current_user)) -> list[dict]:
@@ -666,7 +674,6 @@ def chat_messages(chat_id: str, user: dict = Depends(current_user)) -> list[dict
             }
         )
     return out
-
 
 @router.post("/chat")
 def send(body: SendRequest, request: Request, user: dict = Depends(current_user)) -> dict:

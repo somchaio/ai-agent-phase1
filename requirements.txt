@@ -32,3 +32,6 @@ pyclipper==1.4.0
 python-pptx
 beautifulsoup4
 cryptography
+sqlalchemy
+pymysql
+psycopg[binary]

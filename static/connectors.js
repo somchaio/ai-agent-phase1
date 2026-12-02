@@ -818,11 +818,782 @@
     refreshAllowedCrawlDomains();
   }
 
+  // ---------------------------------------------------------------
+  // รอบที่ 3: Direct External Database Connector (Read-Only + Allowlist + Data Dictionary)
+  // ---------------------------------------------------------------
+  let extDbSourcesCache = [];
+
+  async function loadExtDbSources() {
+    if (typeof canManageKbUser === "function" && !canManageKbUser()) return;
+    try {
+      const data = await api("GET", "/ext-db");
+      extDbSourcesCache = data.sources || [];
+      renderExtDbConnectionsList();
+      renderExtDbDictSectionInModelsTab();
+    } catch (_) {}
+  }
+
+  function ensureExtDbCardInConnections() {
+    if (typeof isAdminUser === "function" && !isAdminUser()) return;
+    const connPanel = $("#st-panel-connections");
+    if (!connPanel) return;
+
+    if (!$("#ext-db-conn-card")) {
+      const card = document.createElement("div");
+      card.id = "ext-db-conn-card";
+      card.className = "conn-card";
+      card.style.marginTop = "14px";
+      card.innerHTML = `
+        <div class="st-head-between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <div class="conn-title">🗄️ การเชื่อมต่อฐานข้อมูลภายนอกโดยตรง (Direct External Database — Read-Only)</div>
+            <div class="conn-sub">เชื่อมต่อ PostgreSQL, MySQL/MariaDB, SQL Server, Oracle หรือ SQLite แบบอ่านอย่างเดียว พร้อมบังคับ Table Allowlist, Query Timeout 8s และเกราะ PDPA อัตโนมัติ</div>
+          </div>
+          <button type="button" id="btn-add-ext-db" class="primary" style="font-size:12.5px;white-space:nowrap">+ เพิ่มฐานข้อมูลภายนอก</button>
+        </div>
+        <div id="ext-db-list" class="conn-list" style="margin-top:10px"></div>
+      `;
+      connPanel.appendChild(card);
+      $("#btn-add-ext-db").addEventListener("click", () => openExtDbModal(null));
+    }
+    loadExtDbSources();
+  }
+
+  function renderExtDbConnectionsList() {
+    const box = $("#ext-db-list");
+    if (!box) return;
+    box.replaceChildren();
+
+    if (!extDbSourcesCache.length) {
+      box.innerHTML = `<div class="meta" style="padding:8px 0">ยังไม่มีฐานข้อมูลภายนอกที่เชื่อมต่อ กด <b>+ เพิ่มฐานข้อมูลภายนอก</b> เพื่อเริ่มต้น</div>`;
+      return;
+    }
+
+    for (const s of extDbSourcesCache) {
+      const row = document.createElement("div");
+      row.className = "conn-row";
+      const allowCnt = (s.allowed_tables || []).length;
+      const stBadge = s.enabled
+        ? `<span class="kb-badge" style="background:#dcfce7;color:#166534">✓ เปิดใช้งาน (${allowCnt} ตารางใน Allowlist)</span>`
+        : `<span class="kb-badge warn">ปิดชั่วคราว</span>`;
+
+      const left = document.createElement("div");
+      left.innerHTML = `
+        <div class="conn-url"><strong>${escapeHtml(s.name)}</strong> <span class="kb-badge">${escapeHtml(s.db_type.toUpperCase())}</span> ${stBadge}</div>
+        <div class="conn-meta"><code>${escapeHtml(s.masked_uri)}</code>${s.description ? ` · ${escapeHtml(s.description)}` : ""}</div>
+        <div class="meta" style="margin-top:2px">Allowlist: ${allowCnt ? escapeHtml(s.allowed_tables.join(", ")) : "⚠️ ยังไม่ได้ติ๊กเลือกตารางที่อนุญาต"}</div>
+      `;
+
+      const right = document.createElement("div");
+      right.className = "conn-actions-box";
+
+      const dictBtn = document.createElement("button");
+      dictBtn.type = "button";
+      dictBtn.className = "conn-gear-btn";
+      dictBtn.title = "กำหนดคำอธิบายความหมายคอลัมน์ (Data Dictionary)";
+      dictBtn.textContent = "📖";
+      dictBtn.addEventListener("click", () => openExtDbDictionaryModal(s));
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "conn-gear-btn";
+      editBtn.title = "แก้ไข Connection URI และเลือก Table Allowlist";
+      editBtn.textContent = "⚙️";
+      editBtn.addEventListener("click", () => openExtDbModal(s));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "conn-gear-btn danger-hover";
+      delBtn.title = "ลบการเชื่อมต่อฐานข้อมูลนี้";
+      delBtn.textContent = "🗑";
+      delBtn.addEventListener("click", async () => {
+        const ok = await uiConfirm(`ยืนยันการลบฐานข้อมูล "${s.name}" ออกจากระบบ?`, "ลบฐานข้อมูลภายนอก");
+        if (!ok) return;
+        try {
+          const res = await api("DELETE", `/ext-db/${encodeURIComponent(s.id)}`);
+          extDbSourcesCache = res.sources || [];
+          renderExtDbConnectionsList();
+          renderExtDbDictSectionInModelsTab();
+        } catch (err) {
+          uiAlert(err.message, "ลบไม่สำเร็จ");
+        }
+      });
+
+      right.append(dictBtn, editBtn, delBtn);
+      row.append(left, right);
+      box.appendChild(row);
+    }
+  }
+
+  function openExtDbModal(src = null) {
+    let modal = $("#modal-ext-db");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "modal-ext-db";
+      modal.className = "modal-backdrop";
+      modal.hidden = true;
+      modal.innerHTML = `
+        <form id="form-ext-db" class="modal-dialog xl" style="width:min(720px,95vw);max-width:720px">
+          <div class="modal-head">
+            <span id="ext-db-modal-title">เชื่อมต่อฐานข้อมูลภายนอก (Read-Only)</span>
+            <button type="button" id="close-ext-db-modal" class="modal-close">✕</button>
+          </div>
+          <input type="hidden" id="ext-db-id">
+          <div class="reg-name-row">
+            <div class="st-row">
+              <label for="ext-db-name">ชื่อฐานข้อมูลแสดงผล *</label>
+              <input id="ext-db-name" type="text" maxlength="100" required placeholder="เช่น ระบบทะเบียนทรัพย์สิน ERP">
+            </div>
+            <div class="st-row">
+              <label for="ext-db-type">ชนิดฐานข้อมูล (Database Engine)</label>
+              <select id="ext-db-type">
+                <option value="postgresql">PostgreSQL (postgresql://user:pass@host:5432/dbname)</option>
+                <option value="mysql">MySQL / MariaDB (mysql://user:pass@host:3306/dbname)</option>
+                <option value="mssql">SQL Server (mssql+pymssql://user:pass@host:1433/dbname)</option>
+                <option value="oracle">Oracle (oracle+oracledb://user:pass@host:1521/?service_name=...)</option>
+                <option value="sqlite">SQLite ภายนอก (sqlite:////abs/path/to/external.db)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="st-row">
+            <label for="ext-db-uri">Connection URI (รหัสผ่านจะถูกซ่อนหลังบันทึก) *</label>
+            <div style="display:flex;gap:8px">
+              <input id="ext-db-uri" type="text" maxlength="1000" placeholder="postgresql://readonly_user:password@db.internal:5432/warehouse" style="flex:1;font-family:monospace;font-size:12.5px">
+              <button type="button" id="btn-test-ext-db" class="btn-secondary" style="white-space:nowrap">⚡ ทดสอบ &amp; ดึงรายชื่อตาราง</button>
+            </div>
+          </div>
+
+          <div class="st-row">
+            <label for="ext-db-desc">คำอธิบายขอบเขตข้อมูล (ช่วยให้ AI เลือกใช้ฐานข้อมูลได้ถูกเรื่อง)</label>
+            <input id="ext-db-desc" type="text" maxlength="300" placeholder="เช่น ข้อมูลคำสั่งซื้อ ยอดขายรายสาขา และสต๊อกสินค้าแบบเรียลไทม์">
+          </div>
+
+          <div id="ext-db-test-msg" class="st-test-res" hidden></div>
+
+          <div class="st-row">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:6px">
+              <label style="margin:0">🛡️ เลือกเฉพาะตารางหรือ View ที่อนุญาตให้ AI มองเห็น (Table Allowlist)</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:#93c5fd;cursor:pointer;margin:0;white-space:nowrap;flex-shrink:0">
+                <input type="checkbox" id="ext-db-check-all" style="width:auto;margin:0">
+                <span>เลือกทั้งหมด</span>
+              </label>
+            </div>
+            <div id="ext-db-allowlist-box" style="border:1px solid #334155;border-radius:10px;padding:12px;max-height:220px;overflow-y:auto;background:#161b26;color:#e2e8f0">
+              <div style="font-size:12.5px;color:#cbd5e1">กดปุ่ม <strong style="color:#93c5fd">⚡ ทดสอบ &amp; ดึงรายชื่อตาราง</strong> เพื่อโหลดรายชื่อตารางจริงจากฐานข้อมูลมาติ๊กเลือก</div>
+            </div>
+          </div>
+
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-top:4px">
+            <input type="checkbox" id="ext-db-enabled" checked style="width:auto;margin:0">
+            <span>เปิดให้ AI Agent คิวรีฐานข้อมูลนี้ได้ (Enabled)</span>
+          </label>
+
+          <div class="modal-foot" style="margin-top:12px">
+            <button type="button" id="cancel-ext-db-btn" class="btn-secondary">ยกเลิก</button>
+            <button type="submit" id="save-ext-db-btn" class="primary">💾 บันทึกฐานข้อมูล &amp; Allowlist</button>
+          </div>
+        </form>
+      `;
+      document.body.appendChild(modal);
+      const hide = () => (modal.hidden = true);
+      $("#close-ext-db-modal").addEventListener("click", hide);
+      $("#cancel-ext-db-btn").addEventListener("click", hide);
+
+      $("#ext-db-check-all").addEventListener("change", (e) => {
+        modal.querySelectorAll(".ext-allow-cb").forEach((cb) => {
+          cb.checked = e.target.checked;
+        });
+      });
+
+      $("#btn-test-ext-db").addEventListener("click", () => introspectTablesIntoAllowlistBox());
+
+      $("#form-ext-db").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const sid = ($("#ext-db-id").value || "").trim();
+        const checked = Array.from(modal.querySelectorAll(".ext-allow-cb"))
+          .filter((cb) => cb.checked)
+          .map((cb) => cb.value);
+        const payload = {
+          name: $("#ext-db-name").value.trim(),
+          db_type: $("#ext-db-type").value,
+          conn_uri: $("#ext-db-uri").value.trim(),
+          description: $("#ext-db-desc").value.trim(),
+          allowed_tables: checked,
+          enabled: Boolean($("#ext-db-enabled").checked),
+        };
+        try {
+          const res = sid
+            ? await api("PUT", `/ext-db/${encodeURIComponent(sid)}`, payload)
+            : await api("POST", "/ext-db", payload);
+          extDbSourcesCache = res.sources || [];
+          renderExtDbConnectionsList();
+          renderExtDbDictSectionInModelsTab();
+          modal.hidden = true;
+          // สั่งรีโหลด Agent ผ่าน GET/PUT หรือจะทำงานอัตโนมัติในรอบถัดไปเพราะ Tools อ่านจาก DB สดทุกครั้ง!
+        } catch (err) {
+          uiAlert(err.message, "บันทึกฐานข้อมูลภายนอกไม่สำเร็จ");
+        }
+      });
+    }
+
+    const renderAllowlistCheckboxes = (tablesList, preselectedSet) => {
+      const box = $("#ext-db-allowlist-box");
+      box.replaceChildren();
+      if (!tablesList.length) {
+        box.innerHTML = `<div class="meta">ไม่พบตารางในฐานข้อมูลนี้</div>`;
+        return;
+      }
+      const grid = document.createElement("div");
+      grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px";
+      for (const t of tablesList) {
+        const tName = typeof t === "string" ? t : t.name;
+        const colCnt = Array.isArray(t.columns) ? ` (${t.columns.length} cols)` : "";
+        const lbl = document.createElement("label");
+        lbl.style.cssText = "display:flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid #475569;border-radius:7px;background:#0f172a;color:#f8fafc;cursor:pointer;font-size:12.5px;margin:0;overflow:hidden";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "ext-allow-cb";
+        cb.value = tName;
+        cb.checked = preselectedSet.has(tName);
+        cb.style.cssText = "width:auto;margin:0;flex-shrink:0";
+        const sp = document.createElement("span");
+        sp.textContent = `${tName}${colCnt}`;
+        sp.title = tName;
+        sp.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+        lbl.append(cb, sp);
+        grid.appendChild(lbl);
+      }
+      box.appendChild(grid);
+    };
+
+    async function introspectTablesIntoAllowlistBox() {
+      const msgEl = $("#ext-db-test-msg");
+      const btn = $("#btn-test-ext-db");
+      const curSelected = new Set(
+        Array.from(modal.querySelectorAll(".ext-allow-cb"))
+          .filter((cb) => cb.checked)
+          .map((cb) => cb.value)
+      );
+      btn.disabled = true;
+      msgEl.hidden = false;
+      msgEl.classList.remove("is-err");
+      msgEl.textContent = "⏳ กำลังทดสอบเชื่อมต่อแบบ Read-Only และสำรวจโครงสร้างตาราง...";
+      try {
+        const res = await api("POST", "/ext-db/test", {
+          source_id: $("#ext-db-id").value || "",
+          db_type: $("#ext-db-type").value,
+          conn_uri: $("#ext-db-uri").value.trim(),
+        });
+        msgEl.classList.remove("is-err");
+        msgEl.textContent = `✓ เชื่อมต่อสำเร็จ (${res.ms} ms) — พบตาราง/View ทั้งหมด ${(res.tables || []).length} รายการ กรุณาติ๊กเลือกเฉพาะตารางที่ต้องการอนุญาต`;
+        renderAllowlistCheckboxes(res.tables || [], curSelected);
+      } catch (err) {
+        msgEl.classList.add("is-err");
+        msgEl.textContent = `✕ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    const isCreate = !src;
+    $("#ext-db-modal-title").textContent = isCreate
+      ? "+ เพิ่มฐานข้อมูลภายนอกใหม่ (Read-Only)"
+      : `⚙️ ตั้งค่าฐานข้อมูลภายนอก: ${src.name}`;
+    $("#ext-db-id").value = isCreate ? "" : src.id;
+    $("#ext-db-name").value = isCreate ? "" : src.name || "";
+    $("#ext-db-type").value = isCreate ? "postgresql" : src.db_type || "postgresql";
+    $("#ext-db-uri").value = isCreate ? "" : "";
+    $("#ext-db-uri").placeholder = isCreate
+      ? "postgresql://readonly_user:password@db.internal:5432/warehouse"
+      : `${src.masked_uri} (เว้นว่างไว้หากใช้ URI และรหัสผ่านเดิม)`;
+    $("#ext-db-uri").required = isCreate;
+    $("#ext-db-desc").value = isCreate ? "" : src.description || "";
+    $("#ext-db-enabled").checked = isCreate ? true : Boolean(src.enabled);
+    $("#ext-db-test-msg").hidden = true;
+
+    if (!isCreate && Array.isArray(src.allowed_tables) && src.allowed_tables.length) {
+      renderAllowlistCheckboxes(src.allowed_tables, new Set(src.allowed_tables));
+    } else {
+      $("#ext-db-allowlist-box").innerHTML = `<div style="font-size:12.5px;color:#cbd5e1">กดปุ่ม <strong style="color:#93c5fd">⚡ ทดสอบ &amp; ดึงรายชื่อตาราง</strong> เพื่อโหลดรายชื่อตารางจริงจากฐานข้อมูลมาติ๊กเลือก</div>`;
+    }
+    modal.hidden = false;
+  }
+
+  function ensureDarkModalThemeFix() {
+    if (document.getElementById("connectors-dark-modal-fix")) return;
+    const st = document.createElement("style");
+    st.id = "connectors-dark-modal-fix";
+    st.textContent = `
+      /* บังคับให้การ์ดและตัวอักษรทุกชนิดภายใน .modal-dialog เข้ากับพื้นหลังโทนมืด 100% */
+      .modal-dialog .conn-card,
+      .modal-dialog .ext-dark-card {
+        background: #161b26 !important;
+        border: 1px solid #334155 !important;
+        border-radius: 12px !important;
+        color: #f1f5f9 !important;
+      }
+      .modal-dialog label {
+        color: #e2e8f0 !important;
+      }
+      .modal-dialog code {
+        background: #0f172a !important;
+        color: #93c5fd !important;
+        padding: 2px 7px !important;
+        border-radius: 6px !important;
+        border: 1px solid #334155 !important;
+      }
+      .modal-dialog input[type="text"],
+      .modal-dialog input[type="url"],
+      .modal-dialog input[type="number"],
+      .modal-dialog input[type="password"],
+      .modal-dialog select,
+      .modal-dialog textarea {
+        background: #0f172a !important;
+        color: #f8fafc !important;
+        border: 1px solid #475569 !important;
+      }
+      .modal-dialog input::placeholder,
+      .modal-dialog textarea::placeholder {
+        color: #94a3b8 !important;
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  async function openExtDbDictionaryModal(src) {
+    ensureDarkModalThemeFix();
+    let modal = $("#modal-ext-db-dict");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "modal-ext-db-dict";
+      modal.className = "modal-backdrop";
+      modal.hidden = true;
+      modal.innerHTML = `
+        <div class="modal-dialog xl" style="width:min(880px,95vw);max-width:880px">
+          <div class="modal-head">
+            <span id="ext-dict-title" style="color:#f8fafc;font-weight:700">📖 Data Dictionary สำหรับฐานข้อมูลภายนอก</span>
+            <button type="button" id="close-ext-dict-modal" class="modal-close">✕</button>
+          </div>
+          <div style="font-size:13px;color:#cbd5e1">
+            เขียนคำอธิบายความหมายคอลัมน์ภาษาอังกฤษหรือรหัสย่อ เพื่อให้ AI เขียนคำสั่ง SQL ได้แม่นยำ (มีผลทันที)
+          </div>
+          <div id="ext-dict-body" style="margin-top:12px;display:flex;flex-direction:column;gap:14px;max-height:66vh;overflow-y:auto;padding-right:4px"></div>
+          <div class="modal-foot" style="margin-top:14px">
+            <button type="button" id="ok-ext-dict-modal" class="primary">เสร็จสิ้น</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      const hide = () => (modal.hidden = true);
+      $("#close-ext-dict-modal").addEventListener("click", hide);
+      $("#ok-ext-dict-modal").addEventListener("click", hide);
+    }
+
+    $("#ext-dict-title").textContent = `📖 Data Dictionary: ${src.name}`;
+    const bodyEl = $("#ext-dict-body");
+    bodyEl.innerHTML = `<div style="color:#93c5fd;font-size:13px;padding:12px 0">⏳ กำลังโหลดรายชื่อคอลัมน์จากตารางใน Allowlist...</div>`;
+    modal.hidden = false;
+
+    try {
+      const res = await api("GET", `/ext-db/${encodeURIComponent(src.id)}/columns`);
+      const tables = res.tables || [];
+      bodyEl.replaceChildren();
+      if (!tables.length) {
+        bodyEl.innerHTML = `<div style="color:#cbd5e1;font-size:13px">ยังไม่มีตารางที่เปิดอนุญาตใน Allowlist ของฐานข้อมูลนี้</div>`;
+        return;
+      }
+
+      for (const tbl of tables) {
+        const card = document.createElement("div");
+        card.className = "ext-dark-card";
+        card.style.padding = "16px 18px";
+
+        const head = document.createElement("div");
+        head.style.cssText =
+          "display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;" +
+          "margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #293548";
+        head.innerHTML = `
+          <div style="font-weight:700;font-size:14.5px;color:#f8fafc">
+            📊 ตาราง <code style="font-size:13.5px">${escapeHtml(tbl.name)}</code>
+            <span style="font-size:12px;font-weight:500;color:#94a3b8;margin-left:6px">(${(tbl.columns || []).length} คอลัมน์)</span>
+          </div>
+        `;
+
+        const grid3 = document.createElement("div");
+        grid3.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px 16px";
+
+        const refs = [];
+        const curDescs = tbl.descriptions || {};
+        for (const col of tbl.columns || []) {
+          const cell = document.createElement("div");
+          cell.style.cssText = "display:flex;flex-direction:column;gap:5px";
+
+          const lbl = document.createElement("label");
+          lbl.style.cssText =
+            "font-size:12.5px;font-weight:700;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0";
+          lbl.innerHTML = `${escapeHtml(col.name)} <span style="font-weight:500;color:#6ee7b7;font-size:11.5px">(${escapeHtml(col.type)})</span>`;
+          lbl.title = `${col.name} (${col.type})`;
+
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.value = curDescs[col.name] || "";
+          inp.placeholder = "คำอธิบายความหมาย (เว้นว่างได้)";
+          inp.style.cssText =
+            "font-size:12.5px;padding:7px 10px;border-radius:8px;background:#0f172a;color:#f8fafc;border:1px solid #475569";
+          refs.push({ colName: col.name, inp });
+
+          cell.append(lbl, inp);
+          grid3.appendChild(cell);
+        }
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "primary";
+        saveBtn.style.cssText = "padding:6px 14px;font-size:12.5px;white-space:nowrap";
+        saveBtn.textContent = "💾 บันทึกคำอธิบายตารางนี้";
+        saveBtn.addEventListener("click", async () => {
+          saveBtn.disabled = true;
+          try {
+            const descMap = {};
+            for (const r of refs) {
+              if (r.inp.value.trim()) descMap[r.colName] = r.inp.value.trim();
+            }
+            const saved = await api("PUT", `/ext-db/${encodeURIComponent(src.id)}/dictionary`, {
+              table_name: tbl.name,
+              descriptions: descMap,
+            });
+            extDbSourcesCache = saved.sources || [];
+            await uiAlert(`บันทึก Data Dictionary ของตาราง "${tbl.name}" เรียบร้อยแล้ว`, "สำเร็จ ✓");
+          } catch (err) {
+            uiAlert(err.message, "บันทึกไม่สำเร็จ");
+          } finally {
+            saveBtn.disabled = false;
+          }
+        });
+
+        head.appendChild(saveBtn);
+        card.append(head, grid3);
+        bodyEl.appendChild(card);
+      }
+    } catch (err) {
+      bodyEl.innerHTML = `<div class="error">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+
+  // แสดงปุ่มเปิดแก้ไข Data Dictionary ของ External DB ในแท็บ Models/Data Dictionary ด้วย (เพื่อให้ Knowledge Editor เข้าใช้งานได้)
+  function renderExtDbDictSectionInModelsTab() {
+    const tablesCard = $("#st-tables-card");
+    if (!tablesCard) return;
+    let sec = $("#st-ext-db-dict-box");
+    if (!extDbSourcesCache.length) {
+      if (sec) sec.remove();
+      return;
+    }
+    if (!sec) {
+      sec = document.createElement("div");
+      sec.id = "st-ext-db-dict-box";
+      sec.style.cssText = "margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0";
+      tablesCard.appendChild(sec);
+    }
+    sec.innerHTML = `<div class="kb-card-title" style="margin-bottom:8px">🗄️ Data Dictionary ของฐานข้อมูลภายนอก (External Databases)</div>`;
+    for (const s of extDbSourcesCache) {
+      const row = document.createElement("div");
+      row.className = "conn-row";
+      row.innerHTML = `
+        <div>
+          <div class="conn-url"><strong>${escapeHtml(s.name)}</strong> (${escapeHtml(s.db_type.toUpperCase())})</div>
+          <div class="conn-meta">ตารางที่เปิดอนุญาต: ${escapeHtml((s.allowed_tables || []).join(", ") || "-")}</div>
+        </div>
+      `;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-secondary";
+      btn.style.fontSize = "12.5px";
+      btn.textContent = "📖 ตั้งคำอธิบายคอลัมน์";
+      btn.addEventListener("click", () => openExtDbDictionaryModal(s));
+      row.appendChild(btn);
+      sec.appendChild(row);
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // รอบที่ 4: Low-Code Smart API Connector (cURL Import + JSON Mapper + Hints + TTL Cache)
+  // ---------------------------------------------------------------
+  let smartApiConfigsCache = {};
+  let pendingSmartExtraHeaders = {};
+  let pendingSmartDefaultParams = {};
+
+  async function refreshSmartApiConfigsCache() {
+    if (typeof isAdminUser === "function" && !isAdminUser()) return;
+    try {
+      const data = await api("GET", "/smart-api/configs");
+      smartApiConfigsCache = data.configs || {};
+    } catch (_) {}
+  }
+
+  function ensureSmartApiBoxInConnModal() {
+    const form = $("#form-conn");
+    const testResEl = $("#modal-conn-test-res");
+    if (!form || !testResEl || $("#smart-api-box")) return;
+
+    // ขยายหน้าต่าง Modal ให้กว้างขึ้น +50% (จาก ~460px -> 720px) โล่งสบายตา
+    form.style.width = "min(720px, 95vw)";
+    form.style.maxWidth = "720px";
+
+    const box = document.createElement("div");
+    box.id = "smart-api-box";
+    box.hidden = true;
+    box.style.cssText =
+      "margin-top:12px;padding:16px;border:1px solid #334155;border-radius:12px;" +
+      "background:#161b26;color:#f1f5f9;display:flex;flex-direction:column;gap:12px";
+
+    const lblStyle = "color:#e2e8f0;font-size:12.5px;font-weight:600;margin-bottom:4px;display:block";
+    const inpStyle =
+      "background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:8px 10px;font-size:13px;width:100%";
+
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding-bottom:8px;border-bottom:1px solid #293548">
+        <div style="font-weight:700;font-size:14px;color:#93c5fd">
+          ⚡ Low-Code Smart API (นำเข้า cURL &amp; กรองเฉพาะฟิลด์สำคัญ)
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="btn-import-curl" style="font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:8px;background:#1e293b;color:#f8fafc;border:1px solid #64748b;cursor:pointer;white-space:nowrap">
+            📋 วางคำสั่ง cURL กรอกอัตโนมัติ
+          </button>
+          <button type="button" id="btn-smart-preview" style="font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:8px;background:#1d4ed8;color:#ffffff;border:1px solid #3b82f6;cursor:pointer;white-space:nowrap">
+            🔍 ทดสอบสด &amp; เลือก JSON Path
+          </button>
+        </div>
+      </div>
+
+      <div id="curl-paste-panel" hidden style="display:flex;flex-direction:column;gap:8px;background:#0f172a;padding:10px;border-radius:8px;border:1px solid #475569">
+        <textarea id="curl-raw-input" rows="3" placeholder="วางคำสั่ง curl -X GET 'https://...' -H 'Authorization: Bearer ...' ที่นี่" style="width:100%;font-family:monospace;font-size:12.5px;padding:8px;border-radius:6px;background:#1e293b;color:#f8fafc;border:1px solid #475569"></textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button type="button" id="btn-cancel-curl" class="btn-secondary" style="font-size:12px;padding:4px 10px;color:#e2e8f0;border-color:#64748b;background:#1e293b">ปิด</button>
+          <button type="button" id="btn-apply-curl" class="primary" style="font-size:12px;padding:4px 12px">แปลงค่าลงฟอร์ม</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:130px 1fr 140px;gap:12px;align-items:end">
+        <div>
+          <label for="sa-method" style="${lblStyle}">HTTP Method</label>
+          <select id="sa-method" style="${inpStyle}">
+            <option value="GET">GET</option>
+            <option value="POST">POST (JSON)</option>
+          </select>
+        </div>
+        <div>
+          <label for="sa-root-path" style="${lblStyle}">JSON Root Path (เช่น <code style="color:#93c5fd">result.records</code> หรือ <code style="color:#93c5fd">data.items</code>)</label>
+          <input id="sa-root-path" type="text" placeholder="เว้นว่าง = ตรวจหาอัตโนมัติ" style="${inpStyle}">
+        </div>
+        <div>
+          <label for="sa-ttl" style="${lblStyle}">Cache TTL (วินาที)</label>
+          <input id="sa-ttl" type="number" min="0" max="3600" value="180" style="${inpStyle}">
+        </div>
+      </div>
+
+      <div>
+        <label for="sa-selected-fields" style="${lblStyle}">ฟิลด์สำคัญที่ส่งให้ AI อ่าน (คั่นด้วย , — ช่วยตัดขยะ JSON ประหยัด Token 70–80%)</label>
+        <input id="sa-selected-fields" type="text" placeholder="เว้นว่าง = ส่งทุกฟิลด์ หรือกดปุ่มทดสอบสดด้านบนเพื่อคลิกเลือกฟิลด์" style="${inpStyle}">
+        <div id="sa-field-pills" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div>
+          <label for="sa-tool-desc" style="${lblStyle}">คำอธิบายเมื่อไหร่ที่ AI ควรเรียกใช้ API นี้</label>
+          <input id="sa-tool-desc" type="text" maxlength="500" placeholder="เช่น ใช้ตรวจสถิตินักท่องเที่ยวรายจังหวัด" style="${inpStyle}">
+        </div>
+        <div>
+          <label for="sa-param-hints" style="${lblStyle}">พารามิเตอร์ค้นหาที่รองรับ (Parameter Hints)</label>
+          <input id="sa-param-hints" type="text" maxlength="400" placeholder="เช่น province, year, limit" style="${inpStyle}">
+        </div>
+      </div>
+
+      <pre id="sa-json-preview" hidden style="margin:0;padding:10px;border-radius:8px;background:#090d16;color:#a7f3d0;border:1px solid #334155;font-size:12px;max-height:170px;overflow:auto"></pre>
+    `;
+    testResEl.insertAdjacentElement("beforebegin", box);
+
+    $("#btn-import-curl").addEventListener("click", () => {
+      const p = $("#curl-paste-panel");
+      p.hidden = !p.hidden;
+      if (!p.hidden) $("#curl-raw-input").focus();
+    });
+    $("#btn-cancel-curl").addEventListener("click", () => {
+      $("#curl-paste-panel").hidden = true;
+    });
+
+    $("#btn-apply-curl").addEventListener("click", async () => {
+      const raw = ($("#curl-raw-input").value || "").trim();
+      if (!raw) return;
+      try {
+        const parsed = await api("POST", "/smart-api/parse-curl", { curl_command: raw });
+        if ($("#conn-url")) $("#conn-url").value = parsed.url || "";
+        if ($("#conn-auth-header")) $("#conn-auth-header").value = parsed.auth_header || "Authorization";
+        if (parsed.api_key && $("#conn-key")) $("#conn-key").value = parsed.api_key;
+        if (parsed.resource_id && $("#conn-resource-id")) $("#conn-resource-id").value = parsed.resource_id;
+        $("#sa-method").value = parsed.method || "GET";
+        if (parsed.suggested_param_hints && !$("#sa-param-hints").value.trim()) {
+          $("#sa-param-hints").value = parsed.suggested_param_hints;
+        }
+        pendingSmartExtraHeaders = parsed.extra_headers || {};
+        pendingSmartDefaultParams = parsed.default_params || {};
+        $("#curl-paste-panel").hidden = true;
+        $("#curl-raw-input").value = "";
+        await uiAlert("แยกค่า URL, Method, Headers และพารามิเตอร์จาก cURL ลงแบบฟอร์มเรียบร้อยแล้วครับ", "นำเข้า cURL สำเร็จ ✓");
+      } catch (err) {
+        uiAlert(err.message, "แปลงคำสั่ง cURL ไม่สำเร็จ");
+      }
+    });
+
+    $("#btn-smart-preview").addEventListener("click", async () => {
+      const btn = $("#btn-smart-preview");
+      const pre = $("#sa-json-preview");
+      const pillsBox = $("#sa-field-pills");
+      btn.disabled = true;
+      try {
+        const res = await api("POST", "/smart-api/preview", {
+          conn_id: $("#conn-id")?.value || "",
+          url: ($("#conn-url")?.value || "").trim(),
+          http_method: $("#sa-method").value,
+          api_key: ($("#conn-key")?.value || "").trim(),
+          auth_header: ($("#conn-auth-header")?.value || "api-key").trim(),
+          resource_id: ($("#conn-resource-id")?.value || "").trim(),
+          extra_headers: pendingSmartExtraHeaders,
+          default_params: pendingSmartDefaultParams,
+        });
+
+        const paths = res.suggested_paths || [];
+        if (paths.length && !$("#sa-root-path").value.trim() && paths[0].path) {
+          $("#sa-root-path").value = paths[0].path;
+        }
+
+        pillsBox.replaceChildren();
+        const fields = res.top_fields || [];
+        if (fields.length) {
+          const syncPillsToInput = () => {
+            const picked = Array.from(pillsBox.querySelectorAll("input:checked")).map((c) => c.value);
+            $("#sa-selected-fields").value = picked.join(", ");
+          };
+          const curPicked = new Set(
+            ($("#sa-selected-fields").value || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          );
+          for (const f of fields) {
+            const lbl = document.createElement("label");
+            lbl.style.cssText =
+              "display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;" +
+              "border:1px solid #3b82f6;background:#1e293b;color:#f8fafc;font-size:12px;cursor:pointer;margin:0";
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.value = f;
+            cb.checked = curPicked.size === 0 ? true : curPicked.has(f);
+            cb.style.cssText = "width:auto;margin:0";
+            cb.addEventListener("change", syncPillsToInput);
+            lbl.append(cb, document.createTextNode(f));
+            pillsBox.appendChild(lbl);
+          }
+          if (curPicked.size === 0) syncPillsToInput();
+        }
+
+        pre.hidden = false;
+        pre.textContent =
+          `// ตอบกลับใน ${res.ms} ms` +
+          (paths.length ? ` | แนะนำ Root Path: "${paths[0].path || "(root array)"}" (${paths[0].count} รายการ)` : "") +
+          `\n${res.sample_json}`;
+      } catch (err) {
+        uiAlert(err.message, "ทดสอบดึง JSON ไม่สำเร็จ");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function patchOpenConnectionModalForSmartApi() {
+    if (typeof window.openConnectionModal !== "function" || window.openConnectionModal._smartPatched) return;
+    const origOpen = window.openConnectionModal;
+    const wrapped = async function (connObj = null, defaultCategory = "llm") {
+      ensureSmartApiBoxInConnModal();
+      origOpen(connObj, defaultCategory);
+      const cat = (connObj?.category || defaultCategory || "llm").toLowerCase();
+      const formEl = $("#form-conn");
+      if (formEl) {
+        // ขยายกว้าง 720px สำหรับทุก Modal Connection (หรือเฉพาะ data_api ก็กว้างสบายตา)
+        formEl.style.width = "min(720px, 95vw)";
+        formEl.style.maxWidth = "720px";
+      }
+      const box = $("#smart-api-box");
+      if (!box) return;
+      const isDataApi = cat === "data_api";
+
+      box.hidden = !isDataApi;
+      if (!isDataApi) return;
+
+      await refreshSmartApiConfigsCache();
+      const cid = String(connObj?.id || "").toLowerCase();
+      const cfg = (cid && smartApiConfigsCache[cid]) || {};
+      pendingSmartExtraHeaders = cfg.extra_headers || {};
+      pendingSmartDefaultParams = cfg.default_params || {};
+      $("#sa-method").value = cfg.http_method || "GET";
+      $("#sa-root-path").value = cfg.json_root_path || "";
+      $("#sa-ttl").value = cfg.cache_ttl_sec ?? 180;
+      $("#sa-selected-fields").value = (cfg.selected_fields || []).join(", ");
+      $("#sa-tool-desc").value = cfg.tool_description || "";
+      $("#sa-param-hints").value = cfg.param_hints || "";
+      $("#sa-field-pills").replaceChildren();
+      $("#sa-json-preview").hidden = true;
+      $("#curl-paste-panel").hidden = true;
+    };
+    wrapped._smartPatched = true;
+    window.openConnectionModal = wrapped;
+
+    // ดักจังหวะหลังกด Save ฟอร์ม #form-conn เพื่อบันทึกค่า Smart API Config คู่กันอัตโนมัติ
+    $("#form-conn")?.addEventListener("submit", () => {
+      const cat = ($("#conn-category")?.value || "").toLowerCase();
+      if (cat !== "data_api") return;
+      const targetName = ($("#conn-name")?.value || "").trim();
+      const targetUrl = ($("#conn-url")?.value || "").trim();
+      const smartPayload = {
+        http_method: $("#sa-method")?.value || "GET",
+        json_root_path: ($("#sa-root-path")?.value || "").trim(),
+        selected_fields: ($("#sa-selected-fields")?.value || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        tool_description: ($("#sa-tool-desc")?.value || "").trim(),
+        param_hints: ($("#sa-param-hints")?.value || "").trim(),
+        extra_headers: pendingSmartExtraHeaders,
+        default_params: pendingSmartDefaultParams,
+        cache_ttl_sec: Number($("#sa-ttl")?.value ?? 180),
+      };
+
+      setTimeout(async () => {
+        try {
+          let cid = ($("#conn-id")?.value || "").trim().toLowerCase();
+          if (!cid && window.settingsCache?.connections) {
+            const found = window.settingsCache.connections.find(
+              (c) => c.category === "data_api" && (c.name === targetName || c.url === targetUrl)
+            );
+            if (found) cid = found.id;
+          }
+          if (cid) {
+            await api("PUT", `/smart-api/configs/${encodeURIComponent(cid)}`, smartPayload);
+            await refreshSmartApiConfigsCache();
+          }
+        } catch (_) {}
+      }, 350);
+    });
+  }
+
   function initConnectorsModule() {
     ensureSheetsTabInKbView();
     ensureDeepCrawlControlsInKbView();
     patchKbTabSwitcher();
     patchLoadKbForDomainDropdown();
+    patchOpenConnectionModalForSmartApi();
 
     $("#open-kb")?.addEventListener("click", () => {
       setTimeout(() => {
@@ -840,10 +1611,23 @@
     });
 
     $("#open-settings")?.addEventListener("click", () => {
-      setTimeout(ensureServiceAccountCardInConnections, 80);
+      setTimeout(() => {
+        ensureServiceAccountCardInConnections();
+        ensureExtDbCardInConnections();
+        patchOpenConnectionModalForSmartApi();
+        refreshSmartApiConfigsCache();
+        loadExtDbSources();
+      }, 80);
     });
     document.querySelector('.st-main-tab[data-st-tab="connections"]')?.addEventListener("click", () => {
-      setTimeout(ensureServiceAccountCardInConnections, 50);
+      setTimeout(() => {
+        ensureServiceAccountCardInConnections();
+        ensureExtDbCardInConnections();
+        patchOpenConnectionModalForSmartApi();
+      }, 50);
+    });
+    document.querySelector('.st-main-tab[data-st-tab="models"]')?.addEventListener("click", () => {
+      setTimeout(loadExtDbSources, 50);
     });
   }
 
