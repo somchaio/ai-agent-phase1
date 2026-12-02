@@ -97,6 +97,17 @@ CREATE TABLE IF NOT EXISTS api_connections (
     sort_order     INTEGER NOT NULL DEFAULT 100,
     updated_at     REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS crawl_registry (
+    url             TEXT PRIMARY KEY,
+    etag            TEXT NOT NULL DEFAULT '',
+    last_modified   TEXT NOT NULL DEFAULT '',
+    content_sha256  TEXT NOT NULL DEFAULT '',
+    doc_id          TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT 'page',
+    source_page     TEXT NOT NULL DEFAULT '',
+    last_crawled_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_crawl_reg_doc ON crawl_registry(doc_id);
 """
 
 EXTENDED_META_DEFAULTS: dict[str, Any] = {
@@ -210,7 +221,19 @@ def _ensure_api_connections_table(c: sqlite3.Connection) -> None:
             updated_at     REAL NOT NULL
         )"""
     )
-
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS crawl_registry (
+            url             TEXT PRIMARY KEY,
+            etag            TEXT NOT NULL DEFAULT '',
+            last_modified   TEXT NOT NULL DEFAULT '',
+            content_sha256  TEXT NOT NULL DEFAULT '',
+            doc_id          TEXT NOT NULL DEFAULT '',
+            kind            TEXT NOT NULL DEFAULT 'page',
+            source_page     TEXT NOT NULL DEFAULT '',
+            last_crawled_at REAL NOT NULL
+        )"""
+    )
+    c.execute("CREATE INDEX IF NOT EXISTS idx_crawl_reg_doc ON crawl_registry(doc_id)")
 
 def _ensure_migrations(c: sqlite3.Connection) -> None:
     msg_cols = {r[1] for r in c.execute("PRAGMA table_info(messages)")}
@@ -275,7 +298,18 @@ def _ensure_migrations(c: sqlite3.Connection) -> None:
     if doc_cols:
         _init_fts_table(c)
     _ensure_api_connections_table(c)
-
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS crawl_registry (
+            url             TEXT PRIMARY KEY,
+            etag            TEXT NOT NULL DEFAULT '',
+            last_modified   TEXT NOT NULL DEFAULT '',
+            content_sha256  TEXT NOT NULL DEFAULT '',
+            doc_id          TEXT NOT NULL DEFAULT '',
+            kind            TEXT NOT NULL DEFAULT 'page',
+            source_page     TEXT NOT NULL DEFAULT '',
+            last_crawled_at REAL NOT NULL
+        )"""
+    )
 
 def ensure_phase2_columns() -> None:
     with db() as c:
@@ -1356,3 +1390,67 @@ def delete_api_connection(conn_id: str, conn: sqlite3.Connection | None = None) 
         return _del(conn)
     with db() as c:
         return _del(c)
+    
+# ---------- Phase 3 Round 2: Incremental Crawl Registry ----------
+def get_crawl_cache_for_origin(origin: str, conn: sqlite3.Connection | None = None) -> dict[str, tuple[str, str]]:
+    """คืนแผนที่ {url: (etag, last_modified)} เฉพาะรายการที่เอกสารในคลังยังสถานะ ready อยู่"""
+    prefix = origin.rstrip("/") + "/"
+    sql = (
+        "SELECT r.url, r.etag, r.last_modified "
+        "FROM crawl_registry r "
+        "JOIN documents d ON d.id = r.doc_id "
+        "WHERE r.url LIKE ? AND d.status = 'ready' "
+        "AND (r.etag != '' OR r.last_modified != '')"
+    )
+    if conn is not None:
+        _ensure_migrations(conn)
+        rows = conn.execute(sql, (prefix + "%",)).fetchall()
+        return {r["url"]: (r["etag"] or "", r["last_modified"] or "") for r in rows}
+    with db() as c:
+        _ensure_migrations(c)
+        rows = c.execute(sql, (prefix + "%",)).fetchall()
+        return {r["url"]: (r["etag"] or "", r["last_modified"] or "") for r in rows}
+
+
+def get_crawl_registry_entry(url: str, conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+    if conn is not None:
+        _ensure_migrations(conn)
+        row = conn.execute("SELECT * FROM crawl_registry WHERE url = ? LIMIT 1", (url,)).fetchone()
+        return dict(row) if row else None
+    with db() as c:
+        _ensure_migrations(c)
+        row = c.execute("SELECT * FROM crawl_registry WHERE url = ? LIMIT 1", (url,)).fetchone()
+        return dict(row) if row else None
+
+
+def upsert_crawl_registry(
+    url: str,
+    *,
+    doc_id: str,
+    content_sha256: str,
+    etag: str = "",
+    last_modified: str = "",
+    kind: str = "page",
+    source_page: str = "",
+    conn: sqlite3.Connection | None = None,
+) -> None:
+    now = time.time()
+    sql = """INSERT INTO crawl_registry
+        (url, etag, last_modified, content_sha256, doc_id, kind, source_page, last_crawled_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(url) DO UPDATE SET
+          etag = CASE WHEN excluded.etag != '' THEN excluded.etag ELSE crawl_registry.etag END,
+          last_modified = CASE WHEN excluded.last_modified != '' THEN excluded.last_modified ELSE crawl_registry.last_modified END,
+          content_sha256 = excluded.content_sha256,
+          doc_id = excluded.doc_id,
+          kind = excluded.kind,
+          source_page = excluded.source_page,
+          last_crawled_at = excluded.last_crawled_at"""
+    params = (url, etag or "", last_modified or "", content_sha256, doc_id, kind, source_page or "", now)
+    if conn is not None:
+        _ensure_migrations(conn)
+        conn.execute(sql, params)
+        return
+    with db() as c:
+        _ensure_migrations(c)
+        c.execute(sql, params)

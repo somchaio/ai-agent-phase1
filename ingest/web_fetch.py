@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import os
 import socket
 from dataclasses import dataclass, field
 from typing import Callable
@@ -15,22 +16,24 @@ DEFAULT_UA = "Mozilla/5.0 (compatible; AIAgentBot/0.1)"
 MAX_REDIRECTS = 5
 MAX_BYTES = 5 * 1024 * 1024  # 5 MB
 
-# รูปแบบ URL หน้าเนื้อหาข่าว และลิงก์ดาวน์โหลดไฟล์แนบของเว็บเทศบาล
-DETAIL_URL_RE = re.compile(r"/news[a-z_]*/detail/\d+/data\.html$", re.I)
+# รูปแบบ URL หน้าเนื้อหาข่าว และลิงก์ดาวน์โหลดไฟล์แนบของเว็บหน่วยงาน
+DETAIL_URL_RE = re.compile(
+    r"(/news[a-z_]*/detail/\d+/data\.html$"
+    r"|/(?:news[a-z_]*|announce[a-z_]*|law[a-z_]*|plan[a-z_]*|procurement|pr|article|post|press|notice)/"
+    r"(?:detail|view|read|item|show|content|\d{2,})(?:/|$|\?|\.html?|\.php))",
+    re.I,
+)
 ATTACHMENT_URL_RE = re.compile(
-    r"(/download/\?|\.pdf$|\.docx?$|\.xlsx?$)", re.I
+    r"(/download/\?|\.pdf$|\.docx?$|\.xlsx?$|\.pptx?$|/attachment/|/dl/)", re.I
 )
 HREF_RE = re.compile(r'<a\b[^>]*?\bhref=["\']([^"\'#]+)["\']', re.I)
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
-
 class FetchError(Exception):
     """เกิดข้อผิดพลาดในการดึงหน้าเว็บ หรือถูกบล็อกตามนโยบายความปลอดภัย"""
 
-
 class BlockedByRobots(FetchError):
     """URL หรือปลายทางหลัง Redirect ถูกบล็อกโดย robots.txt"""
-
     def __init__(self, url: str, redirected_from: str | None = None):
         self.url = url
         self.redirected_from = redirected_from
@@ -39,10 +42,8 @@ class BlockedByRobots(FetchError):
             msg += f" (redirected from {redirected_from})"
         super().__init__(msg)
 
-
 class BlockedBySSRF(FetchError):
     """URL ชี้ไปยัง IP ภายในหรือ Scheme ที่ไม่อนุญาต"""
-
 
 @dataclass
 class FetchResult:
@@ -55,7 +56,11 @@ class FetchResult:
     html: str = ""            # HTML ดิบ (สำหรับหาลิงก์ต่อ)
     links: list[str] = field(default_factory=list)
     attachment_links: list[str] = field(default_factory=list)
-
+    etag: str = ""
+    last_modified: str = ""
+    not_modified: bool = False
+    raw_bytes: bytes = b""
+    filename_hint: str = ""
 
 def is_safe_ip(ip_str: str) -> bool:
     """คืนค่า True เฉพาะ Public IP เท่านั้น (บล็อก loopback, private, link-local, multicast)"""
@@ -71,7 +76,6 @@ def is_safe_ip(ip_str: str) -> bool:
         or ip.is_reserved
         or ip.is_unspecified
     )
-
 
 def validate_url_ssrf(
     url: str,
@@ -110,7 +114,6 @@ def validate_url_ssrf(
 
     return url
 
-
 def normalize_url(base_url: str, href: str) -> str | None:
     """แปลงลิงก์สัมพัทธ์เป็น URL เต็ม และตัด fragment (#...) ออก"""
     href = href.strip()
@@ -123,14 +126,12 @@ def normalize_url(base_url: str, href: str) -> str | None:
     clean = urlunparse((p.scheme, p.netloc.lower(), p.path or "/", p.params, p.query, ""))
     return clean
 
-
 def extract_links(base_url: str, html: str, same_domain_only: bool = True) -> tuple[list[str], list[str]]:
     """แยก (page_links, attachment_links) ออกจาก HTML"""
     base_host = urlparse(base_url).netloc.lower()
     pages: list[str] = []
     attachments: list[str] = []
     seen: set[str] = set()
-
     for m in HREF_RE.finditer(html):
         norm = normalize_url(base_url, m.group(1))
         if not norm or norm in seen:
@@ -145,13 +146,31 @@ def extract_links(base_url: str, html: str, same_domain_only: bool = True) -> tu
 
     return pages, attachments
 
-
 def extract_title(html: str) -> str:
     m = TITLE_RE.search(html)
     if not m:
         return ""
     return re.sub(r"\s+", " ", m.group(1)).strip()
 
+_CONTENT_DISP_FILENAME_RE = re.compile(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';\r\n]+)', re.I)
+
+def _guess_attachment_filename(url: str, content_disp: str, content_type: str) -> str:
+    from urllib.parse import unquote
+    if content_disp:
+        m = _CONTENT_DISP_FILENAME_RE.search(content_disp)
+        if m:
+            return os.path.basename(unquote(m.group(1).strip()))
+    path_name = os.path.basename(unquote(urlparse(url).path or ""))
+    if "." in path_name:
+        return path_name
+    ext_map = {
+        "application/pdf": ".pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    }
+    ext = ext_map.get(content_type, "")
+    return f"attachment{ext}" if ext else ""
 
 def fetch_page(
     url: str,
@@ -161,11 +180,15 @@ def fetch_page(
     resolver: Callable[[str], list[str]] | None = None,
     user_agent: str = DEFAULT_UA,
     timeout: float = 15.0,
+    etag: str = "",
+    last_modified: str = "",
+    max_bytes: int = MAX_BYTES,
 ) -> FetchResult:
     """
-    ดึงหน้าเว็บพร้อมตรวจ SSRF และ robots.txt ทุกก้าวของ Redirect
-    - is_allowed(target_url) -> bool : ฟังก์ชันตรวจ robots.txt
+    ดึงหน้าเว็บหรือไฟล์แนบพร้อมตรวจ SSRF และ robots.txt ทุกก้าวของ Redirect
+    รองรับ Conditional GET (If-None-Match / If-Modified-Since -> HTTP 304)
     """
+    import os
     original_url = url
     current_url = url
 
@@ -176,54 +199,88 @@ def fetch_page(
             timeout=timeout,
             follow_redirects=False,
         )
-
+    cond_headers: dict[str, str] = {}
+    if etag:
+        cond_headers["If-None-Match"] = etag
+    if last_modified:
+        cond_headers["If-Modified-Since"] = last_modified
     try:
-        for _ in range(MAX_REDIRECTS + 1):
+        for step in range(MAX_REDIRECTS + 1):
             validate_url_ssrf(current_url, resolver=resolver)
             if is_allowed is not None and not is_allowed(current_url):
                 raise BlockedByRobots(current_url, redirected_from=original_url)
 
-            resp = client.get(current_url, follow_redirects=False)
+            req_hdrs = cond_headers if step == 0 and cond_headers else None
+            resp = client.get(current_url, headers=req_hdrs, follow_redirects=False)
 
+            if resp.status_code == 304:
+                return FetchResult(
+                    url=current_url,
+                    original_url=original_url,
+                    status_code=304,
+                    content_type="",
+                    etag=resp.headers.get("etag", etag),
+                    last_modified=resp.headers.get("last-modified", last_modified),
+                    not_modified=True,
+                )
             if resp.status_code in (301, 302, 303, 307, 308):
                 loc = resp.headers.get("location")
                 if not loc:
                     raise FetchError(f"Redirect ({resp.status_code}) without Location header")
                 current_url = urljoin(current_url, loc)
                 continue
-
             if resp.status_code >= 400:
                 raise FetchError(f"HTTP {resp.status_code} for {current_url}")
-
             content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-            raw = resp.content[:MAX_BYTES]
+            resp_etag = resp.headers.get("etag", "")
+            resp_lm = resp.headers.get("last-modified", "")
+            raw = resp.content[:max_bytes]
 
             if "text/html" not in content_type and content_type != "":
+                fname_hint = _guess_attachment_filename(
+                    current_url,
+                    resp.headers.get("content-disposition", ""),
+                    content_type,
+                )
                 return FetchResult(
                     url=current_url,
                     original_url=original_url,
                     status_code=resp.status_code,
                     content_type=content_type,
+                    etag=resp_etag,
+                    last_modified=resp_lm,
+                    raw_bytes=raw,
+                    filename_hint=fname_hint,
                 )
 
             html = raw.decode(resp.encoding or "utf-8", errors="replace")
             title = extract_title(html)
             pages, attachments = extract_links(current_url, html, same_domain_only=True)
 
-            # ใช้ favor_precision=True เพื่อตัดเมนู/ฟอร์ม login ออกตามผลตรวจ probe3.txt
             text = trafilatura.extract(
                 html,
                 url=current_url,
                 favor_precision=True,
                 include_links=False,
                 include_comments=False,
+                include_tables=True,
             ) or ""
 
-            # ถ้าระบุหัวข้อใน <title> แต่ trafilatura ตัดออก ให้แปะหัวข้อไว้บรรทัดแรก
-            if title and title not in text:
+            # หากในหน้ามีตาราง <table> หรือ trafilatura ดึงข้อความได้สั้นผิดปกติ ให้ใช้ตัวสกัดสะอาดจาก extract.py เสริม
+            if "<table" in html.lower() or len(text.strip()) < 80:
+                try:
+                    from extract import extract_clean_html_content
+                    bs_title, bs_text, _ = extract_clean_html_content(html)
+                    if not title and bs_title:
+                        title = bs_title
+                    if "| ---" in bs_text or len(bs_text) > len(text):
+                        text = bs_text
+                except Exception:
+                    pass
+
+            if title and title not in text[:300]:
                 text = f"{title}\n\n{text}".strip()
 
-            # แนบรายการลิงก์ไฟล์แนบไว้ท้ายข้อความดัชนีประกาศ (ทางเลือก A)
             if attachments:
                 att_lines = "\n".join(f"- {a}" for a in attachments)
                 text = f"{text}\n\nไฟล์แนบ:\n{att_lines}".strip()
@@ -238,6 +295,8 @@ def fetch_page(
                 html=html,
                 links=pages,
                 attachment_links=attachments,
+                etag=resp_etag,
+                last_modified=resp_lm,
             )
 
         raise FetchError(f"Too many redirects (>{MAX_REDIRECTS}) starting from {original_url}")

@@ -402,10 +402,14 @@ class KnowledgeBase:
         delete_doc_from_fts(doc_id)
 
         with db() as c:
-            try:
-                c.execute("DELETE FROM google_sheet_sources WHERE doc_id = ?", (doc_id,))
-            except Exception:
-                pass
+            for cleanup_sql in (
+                "DELETE FROM google_sheet_sources WHERE doc_id = ?",
+                "DELETE FROM crawl_registry WHERE doc_id = ?",
+            ):
+                try:
+                    c.execute(cleanup_sql, (doc_id,))
+                except Exception:
+                    pass
             c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
 
         if doc["stored_path"]:
@@ -414,7 +418,7 @@ class KnowledgeBase:
             except FileNotFoundError:
                 pass
 
-    # ---------- นำเข้าจากเว็บ / Crawl (แนวทาง A + B) ----------
+    # ---------- นำเข้าจากเว็บ / Deep Crawl & Incremental Vector Sync ----------
     def upsert_url_document(
         self,
         *,
@@ -423,7 +427,11 @@ class KnowledgeBase:
         title: str,
         text: str,
         section: str = "news",
+        etag: str = "",
+        last_modified: str = "",
     ) -> tuple[str, str]:
+        from db import upsert_crawl_registry
+
         full_text = f"หัวข้อ: {title}\nหมวดหมู่: {section}\nแหล่งที่มา: {url}\n\n{text.strip()}\n"
         raw = full_text.encode("utf-8")
         digest = hashlib.sha256(raw).hexdigest()
@@ -436,6 +444,15 @@ class KnowledgeBase:
             ).fetchone()
 
         if existing and existing["sha256"] == digest and existing["status"] == "ready":
+            upsert_crawl_registry(
+                url,
+                doc_id=existing["id"],
+                content_sha256=digest,
+                etag=etag,
+                last_modified=last_modified,
+                kind="page",
+                source_page=url,
+            )
             return existing["id"], "unchanged"
 
         os.makedirs(self.upload_dir, mode=0o700, exist_ok=True)
@@ -455,6 +472,7 @@ class KnowledgeBase:
             old_path = existing["stored_path"]
             try:
                 self._open().delete(where={"doc_id": doc_id})
+                delete_doc_from_fts(doc_id)
             except Exception:
                 pass
             with db() as c:
@@ -469,6 +487,15 @@ class KnowledgeBase:
                     os.remove(old_path)
                 except FileNotFoundError:
                     pass
+            upsert_crawl_registry(
+                url,
+                doc_id=doc_id,
+                content_sha256=digest,
+                etag=etag,
+                last_modified=last_modified,
+                kind="page",
+                source_page=url,
+            )
             self._executor.submit(self._ingest, doc_id)
             return doc_id, "updated"
 
@@ -480,6 +507,132 @@ class KnowledgeBase:
                 "VALUES (?, ?, ?, 'url', ?, ?, ?, ?, 'processing', ?, ?, ?)",
                 (doc_id, owner_id, clean_title, url, path, size, digest, note, now, now),
             )
+        upsert_crawl_registry(
+            url,
+            doc_id=doc_id,
+            content_sha256=digest,
+            etag=etag,
+            last_modified=last_modified,
+            kind="page",
+            source_page=url,
+        )
+        self._executor.submit(self._ingest, doc_id)
+        return doc_id, "added"
+
+    def upsert_crawled_attachment(
+        self,
+        *,
+        owner_id: int | None,
+        download_url: str,
+        source_page: str,
+        filename: str,
+        ext: str,
+        content: bytes,
+        etag: str = "",
+        last_modified: str = "",
+    ) -> tuple[str | None, str]:
+        """บันทึกไฟล์แนบ (.pdf, .docx, .xlsx, .pptx) จากหน้าประกาศเข้าคลังเวกเตอร์/OCR/SQL อัตโนมัติ
+        พร้อมตรวจ SHA256 ไม่ทำ OCR ซ้ำถ้าไฟล์ไม่เปลี่ยน และผูก source_url กลับไปยังหน้าประกาศต้นทาง"""
+        from db import get_crawl_registry_entry, upsert_crawl_registry
+
+        if not content:
+            return None, "skipped"
+        try:
+            sniff(ext, content[:1024])
+        except ExtractError:
+            return None, "skipped"
+
+        digest = hashlib.sha256(content).hexdigest()
+        size = len(content)
+        reg = get_crawl_registry_entry(download_url)
+
+        existing = None
+        with db() as c:
+            if reg and reg.get("doc_id"):
+                existing = c.execute(
+                    "SELECT id, sha256, stored_path, status FROM documents WHERE id = ?",
+                    (reg["doc_id"],),
+                ).fetchone()
+            if not existing:
+                existing = c.execute(
+                    "SELECT id, sha256, stored_path, status FROM documents WHERE sha256 = ? AND status != 'failed' LIMIT 1",
+                    (digest,),
+                ).fetchone()
+
+        if existing and existing["sha256"] == digest and existing["status"] == "ready":
+            upsert_crawl_registry(
+                download_url,
+                doc_id=existing["id"],
+                content_sha256=digest,
+                etag=etag,
+                last_modified=last_modified,
+                kind="attachment",
+                source_page=source_page,
+            )
+            return existing["id"], "unchanged"
+
+        os.makedirs(self.upload_dir, mode=0o700, exist_ok=True)
+        path = os.path.join(self.upload_dir, uuid.uuid4().hex + ext)
+        with open(path, "wb") as f:
+            f.write(content)
+        os.chmod(path, 0o600)
+
+        disp_name = clean_filename(filename)
+        if not disp_name.lower().endswith(ext):
+            disp_name = disp_name[: 120 - len(ext)] + ext
+        note = f"ไฟล์แนบประกาศ ({ext.lstrip('.').upper()})"
+        now = time.time()
+
+        if existing and reg and reg.get("doc_id") == existing["id"]:
+            doc_id = existing["id"]
+            old_path = existing["stored_path"]
+            try:
+                self._open().delete(where={"doc_id": doc_id})
+                self.tables.drop_doc(doc_id)
+                delete_doc_from_fts(doc_id)
+            except Exception:
+                pass
+            with db() as c:
+                c.execute(
+                    "UPDATE documents SET owner_id = ?, filename = ?, source_url = ?, stored_path = ?, "
+                    "size_bytes = ?, sha256 = ?, status = 'processing', error = NULL, note = ?, chunks = 0, updated_at = ? "
+                    "WHERE id = ?",
+                    (owner_id, disp_name, source_page, path, size, digest, note, now, doc_id),
+                )
+            if old_path and old_path != path:
+                try:
+                    os.remove(old_path)
+                except FileNotFoundError:
+                    pass
+            upsert_crawl_registry(
+                download_url,
+                doc_id=doc_id,
+                content_sha256=digest,
+                etag=etag,
+                last_modified=last_modified,
+                kind="attachment",
+                source_page=source_page,
+            )
+            self._executor.submit(self._ingest, doc_id)
+            return doc_id, "updated"
+
+        doc_id = uuid.uuid4().hex
+        with db() as c:
+            c.execute(
+                "INSERT INTO documents (id, owner_id, filename, kind, source_url, stored_path, "
+                "size_bytes, sha256, status, note, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'url', ?, ?, ?, ?, 'processing', ?, ?, ?)",
+                (doc_id, owner_id, disp_name, source_page, path, size, digest, note, now, now),
+            )
+        upsert_crawl_registry(
+            download_url,
+            doc_id=doc_id,
+            content_sha256=digest,
+            etag=etag,
+            last_modified=last_modified,
+            kind="attachment",
+            source_page=source_page,
+        )
         self._executor.submit(self._ingest, doc_id)
         return doc_id, "added"
 
@@ -488,13 +641,14 @@ class KnowledgeBase:
         with db() as c:
             rows = dict(
                 c.execute(
-                    "SELECT key, value FROM app_meta WHERE key IN ('crawl_domains', 'crawl_status', 'crawl_blocked_pdfs')"
+                    "SELECT key, value FROM app_meta WHERE key IN ('crawl_domains', 'crawl_status', 'crawl_blocked_pdfs', 'crawl_options')"
                 ).fetchall()
             )
         domains = json.loads(rows["crawl_domains"]) if "crawl_domains" in rows else default_domains
         status = json.loads(rows["crawl_status"]) if "crawl_status" in rows else {"state": "idle"}
         blocked = json.loads(rows["crawl_blocked_pdfs"]) if "crawl_blocked_pdfs" in rows else []
-        return {"domains": domains, "status": status, "blocked_pdfs": blocked}
+        opts = json.loads(rows["crawl_options"]) if "crawl_options" in rows else {}
+        return {"domains": domains, "status": status, "blocked_pdfs": blocked, "options": opts}
 
     def set_crawl_domains(self, domains: list[str]) -> list[str]:
         cleaned = []
@@ -518,12 +672,16 @@ class KnowledgeBase:
         owner_id: int | None,
         base_url: str = "https://www.phuket-vichit.go.th",
         seed_paths: tuple[str, ...] | None = None,
+        max_pages: int = 50,
+        use_sitemap: bool = True,
+        download_attachments: bool = True,
         client=None,
         resolver=None,
         delay_seconds: float = 1.0,
     ) -> dict:
         from urllib.parse import urlparse
         import httpx
+        from db import get_crawl_cache_for_origin
         from ingest.crawler import DEFAULT_SEED_PATHS, crawl_site
         from ingest.robots import USER_AGENT, Robots
         from ingest.web_fetch import validate_url_ssrf
@@ -531,8 +689,18 @@ class KnowledgeBase:
         parsed = urlparse(base_url)
         host = parsed.netloc.lower()
         state = self.get_crawl_state()
-        if host not in state["domains"]:
+        allowed_bare = {d.lower().removeprefix("www.") for d in state["domains"]}
+        if host not in state["domains"] and host.removeprefix("www.") not in allowed_bare:
             raise ValueError(f"โดเมน {host} ไม่อยู่ในรายการที่อนุญาต")
+
+        # หากผู้ใช้ไม่ได้ระบุ seed_paths เอง ให้ใช้พาธใน URL (ถ้ามี) หรือ DEFAULT_SEED_PATHS เสมอ (ไม่จำค่าข้ามเว็บ)
+        effective_seeds = seed_paths
+        if not effective_seeds:
+            if parsed.path and parsed.path not in ("", "/"):
+                effective_seeds = (parsed.path.rstrip("/"),)
+            else:
+                effective_seeds = DEFAULT_SEED_PATHS
+
 
         now = time.time()
         with db() as c:
@@ -555,17 +723,26 @@ class KnowledgeBase:
             except httpx.HTTPError:
                 robots = Robots.from_response(503)
 
+            known_cache = get_crawl_cache_for_origin(origin)
             delay = max(delay_seconds, robots.crawl_delay() or 0.0)
             report = crawl_site(
                 origin,
-                seed_paths=seed_paths or DEFAULT_SEED_PATHS,
+                seed_paths=effective_seeds,
                 is_allowed=robots.can_fetch,
                 client=client,
                 resolver=resolver,
+                max_pages=max(5, min(100, int(max_pages or 50))),
                 delay_seconds=delay,
+                download_attachments=bool(download_attachments),
+                use_sitemap=bool(use_sitemap),
+                extra_sitemaps=list(getattr(robots, "sitemaps", None) or []),
+                known_cache=known_cache,
             )
 
             added = updated = unchanged = 0
+            att_added = att_updated = att_unchanged = 0
+            unchanged += report.not_modified_pages
+
             for doc in report.documents:
                 _, act = self.upsert_url_document(
                     owner_id=owner_id,
@@ -573,12 +750,35 @@ class KnowledgeBase:
                     title=doc.title,
                     text=doc.text,
                     section=doc.section,
+                    etag=doc.etag,
+                    last_modified=doc.last_modified,
                 )
                 if act == "added":
                     added += 1
                 elif act == "updated":
                     updated += 1
                 else:
+                    unchanged += 1
+
+            for att in report.downloaded_attachments:
+                _, a_act = self.upsert_crawled_attachment(
+                    owner_id=owner_id,
+                    download_url=att.download_url,
+                    source_page=att.source_page,
+                    filename=att.filename,
+                    ext=att.ext,
+                    content=att.content,
+                    etag=att.etag,
+                    last_modified=att.last_modified,
+                )
+                if a_act == "added":
+                    att_added += 1
+                    added += 1
+                elif a_act == "updated":
+                    att_updated += 1
+                    updated += 1
+                elif a_act == "unchanged":
+                    att_unchanged += 1
                     unchanged += 1
 
             blocked_list = [
@@ -594,9 +794,11 @@ class KnowledgeBase:
                 "finished_at": time.time(),
                 "base_url": origin,
                 "visited_pages": report.visited_pages,
+                "discovered_from_feeds": report.discovered_from_feeds,
                 "added": added,
                 "updated": updated,
                 "unchanged": unchanged,
+                "attachments_ingested": att_added + att_updated,
                 "blocked_count": len(blocked_list),
                 "errors": report.errors[:10],
             }
@@ -608,6 +810,20 @@ class KnowledgeBase:
                 c.execute(
                     "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('crawl_blocked_pdfs', ?)",
                     (json.dumps(blocked_list, ensure_ascii=False),),
+                )
+                c.execute(
+                    "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('crawl_options', ?)",
+                    (
+                        json.dumps(
+                            {
+                                "seed_paths": list(effective_seeds),
+                                "max_pages": int(max_pages or 50),
+                                "use_sitemap": bool(use_sitemap),
+                                "download_attachments": bool(download_attachments),
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
                 )
             return summary
         except Exception as e:

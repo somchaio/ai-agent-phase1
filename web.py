@@ -1148,19 +1148,19 @@ def knowledge_list(request: Request, user: dict = Depends(current_user)) -> dict
         "crawl": crawl_info,
     }
 
-
 class CrawlDomainsRequest(BaseModel):
     domains: list[str] = Field(default_factory=list, max_length=20)
 
-
 class CrawlTriggerRequest(BaseModel):
     base_url: str = Field(default="https://www.phuket-vichit.go.th", max_length=200)
-
+    seed_paths: list[str] = Field(default_factory=list, max_length=20)
+    max_pages: int = Field(default=40, ge=5, le=100)
+    use_sitemap: bool = True
+    download_attachments: bool = True
 
 class AutoCrawlScheduleRequest(BaseModel):
     auto_crawl_enabled: bool = False
     auto_crawl_interval_hours: int = Field(default=24, ge=1, le=720)
-
 
 @router.put("/knowledge/autocrawl-schedule")
 def knowledge_update_autocrawl_schedule(
@@ -1208,10 +1208,26 @@ def knowledge_crawl(
     if (state.get("status") or {}).get("state") == "running":
         raise HTTPException(status_code=409, detail="กำลังดึงข้อมูลจากเว็บอยู่ กรุณารอให้เสร็จก่อน")
 
+    clean_seeds = tuple(s.strip() for s in body.seed_paths if s and s.strip()) or None
+    target_urls = (
+        [f"https://{d}" if not d.startswith("http") else d for d in (state.get("domains") or [])]
+        if body.base_url == "__ALL_DOMAINS__"
+        else [body.base_url]
+    )
+
     def _run_and_sync():
-        kb.run_crawl(owner_id=user["id"], base_url=body.base_url)
+        for u in target_urls:
+            kb.run_crawl(
+                owner_id=user["id"],
+                base_url=u,
+                seed_paths=clean_seeds,
+                max_pages=body.max_pages,
+                use_sitemap=body.use_sitemap,
+                download_attachments=body.download_attachments,
+            )
         save_extended_settings({"auto_crawl_last_run": int(time.time())})
         _sync_fts_from_kb(kb)
+
 
     threading.Thread(target=_run_and_sync, daemon=True, name="web-crawler").start()
     blocked_cnt = len(state.get("blocked_pdfs") or [])

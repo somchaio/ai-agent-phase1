@@ -635,18 +635,207 @@
     refreshAdminSaBadge();
   }
 
+  // ---------------------------------------------------------------
+  // รอบที่ 2: Dropdown เลือกเว็บไซต์ตามโดเมนที่ Admin อนุญาต + Deep Crawler Options
+  // ---------------------------------------------------------------
+  let allowedCrawlDomainsCache = [];
+
+  function upgradeCrawlUrlToSelect() {
+    const curEl = $("#kb-crawl-url");
+    if (!curEl) return null;
+    if (curEl.tagName === "SELECT") return curEl;
+
+    const sel = document.createElement("select");
+    sel.id = "kb-crawl-url";
+    sel.style.flex = "1";
+    sel.setAttribute("aria-label", "เลือกเว็บไซต์หน่วยงานที่อนุญาตให้ดึงประกาศ");
+    curEl.replaceWith(sel);
+    return sel;
+  }
+
+  function populateCrawlDomainSelect(domains) {
+    const sel = upgradeCrawlUrlToSelect();
+    if (!sel) return;
+
+    const cleanDomains = (Array.isArray(domains) ? domains : [])
+      .map((d) => String(d || "").trim())
+      .filter(Boolean)
+      .map((d) => (d.startsWith("http://") || d.startsWith("https://") ? d : `https://${d}`));
+
+    allowedCrawlDomainsCache = cleanDomains;
+    const prevVal = sel.value;
+    sel.replaceChildren();
+
+    if (!cleanDomains.length) {
+      const emp = document.createElement("option");
+      emp.value = "";
+      emp.textContent = "— ยังไม่ได้กำหนดโดเมนที่อนุญาตในหน้า Settings —";
+      sel.appendChild(emp);
+      sel.disabled = true;
+      return;
+    }
+
+    sel.disabled = false;
+    if (cleanDomains.length > 1) {
+      const allOpt = document.createElement("option");
+      allOpt.value = "__ALL_DOMAINS__";
+      allOpt.textContent = `🌐 ดึงข้อมูลจากทุกเว็บไซต์ที่อนุญาต (${cleanDomains.length} เว็บไซต์)`;
+      sel.appendChild(allOpt);
+    }
+
+    for (const fullUrl of cleanDomains) {
+      const opt = document.createElement("option");
+      opt.value = fullUrl;
+      opt.textContent = `🏛️ ${fullUrl}`;
+      sel.appendChild(opt);
+    }
+
+    if (prevVal && (prevVal === "__ALL_DOMAINS__" || cleanDomains.includes(prevVal))) {
+      sel.value = prevVal;
+    } else {
+      sel.value = cleanDomains[0];
+    }
+  }
+
+  async function refreshAllowedCrawlDomains() {
+    if (typeof canManageKbUser === "function" && !canManageKbUser()) return;
+    try {
+      const data = await api("GET", "/knowledge");
+      const doms = data?.crawl?.domains || [];
+      populateCrawlDomainSelect(doms);
+    } catch (_) {}
+  }
+
+  function patchLoadKbForDomainDropdown() {
+    if (typeof window.loadKb !== "function" || window.loadKb._crawlSelectPatched) return;
+    const origLoadKb = window.loadKb;
+    const wrappedLoadKb = async function (...args) {
+      upgradeCrawlUrlToSelect();
+      const res = await origLoadKb.apply(this, args);
+      await refreshAllowedCrawlDomains();
+      return res;
+    };
+    wrappedLoadKb._crawlSelectPatched = true;
+    window.loadKb = wrappedLoadKb;
+  }
+
+  function ensureDeepCrawlControlsInKbView() {
+    const crawlBox = $("#kb-crawl-box");
+    const origBtn = $("#kb-crawl-btn");
+    if (!crawlBox || !origBtn) return;
+
+    upgradeCrawlUrlToSelect();
+    if ($("#deep-crawl-opts")) return;
+
+    const titleEl = crawlBox.querySelector(".kb-card-title");
+    if (titleEl) {
+      titleEl.textContent = "🕷️ ดึงประกาศและไฟล์แนบจากเว็บไซต์อัตโนมัติเชิงลึก (เลือกจากโดเมนที่ผู้ดูแลระบบอนุญาต)";
+    }
+
+    const details = document.createElement("details");
+    details.id = "deep-crawl-opts";
+    details.style.cssText = "margin-top:8px;border:1px solid #e2e8f0;border-radius:8px;padding:8px 12px;background:#f8fafc";
+    details.innerHTML = `
+      <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#1d4ed8">
+        ⚙️ ตัวเลือกการดึงเชิงลึก (Sitemap/RSS, กำหนด Path หมวดประกาศ และดึงไฟล์แนบ PDF/DOCX อัตโนมัติ)
+      </summary>
+      <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;align-items:end">
+        <div class="st-row" style="margin:0">
+          <label for="dc-seed-paths">Path หมวดประกาศที่อนุญาต (คั่นด้วย , เว้นว่าง = ค่าเริ่มต้น)</label>
+          <input id="dc-seed-paths" type="text" placeholder="/news, /news_council, /news_law, /announce">
+        </div>
+        <div class="st-row" style="margin:0">
+          <label for="dc-max-pages">เพดานจำนวนหน้าสูงสุดต่อรอบ (ป้องกันลูป)</label>
+          <select id="dc-max-pages">
+            <option value="20">20 หน้าต่อรอบ (เร็ว)</option>
+            <option value="40" selected>40 หน้าต่อรอบ (แนะนำ)</option>
+            <option value="60">60 หน้าต่อรอบ</option>
+            <option value="100">100 หน้าต่อรอบ (ดึงครั้งแรก)</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12.5px">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+          <input type="checkbox" id="dc-use-sitemap" checked style="width:auto;margin:0">
+          <span>สำรวจลิงก์ประกาศจาก <code>/sitemap.xml</code> และ RSS Feed อัตโนมัติ</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+          <input type="checkbox" id="dc-dl-attachments" checked style="width:auto;margin:0">
+          <span>ดาวน์โหลดไฟล์แนบ (<code>.pdf</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code>) เข้า OCR &amp; Vector DB อัตโนมัติ</span>
+        </label>
+      </div>
+    `;
+
+    const statusLine = $("#kb-crawl-status");
+    if (statusLine) {
+      statusLine.insertAdjacentElement("beforebegin", details);
+    } else {
+      crawlBox.appendChild(details);
+    }
+
+    const newBtn = origBtn.cloneNode(true);
+    origBtn.replaceWith(newBtn);
+    newBtn.addEventListener("click", async () => {
+      const selectedVal = ($("#kb-crawl-url")?.value || "").trim();
+      if (!selectedVal) return;
+
+      const rawSeeds = ($("#dc-seed-paths")?.value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const maxPages = Number($("#dc-max-pages")?.value || 40) || 40;
+      const useSitemap = Boolean($("#dc-use-sitemap")?.checked);
+      const dlAttachments = Boolean($("#dc-dl-attachments")?.checked);
+
+      const targetUrls =
+        selectedVal === "__ALL_DOMAINS__" ? [...allowedCrawlDomainsCache] : [selectedVal];
+
+      newBtn.disabled = true;
+      if ($("#kb-msg")) $("#kb-msg").textContent = "";
+      try {
+        // กรณีเลือกดึงทุกเว็บไซต์ จะส่งคิวเว็บไซต์แรกทันที (หรือวนส่งตามลำดับหากดึงทีละเว็บ)
+        for (const u of targetUrls) {
+          try {
+            await api("POST", "/knowledge/crawl", {
+              base_url: selectedVal,
+              seed_paths: rawSeeds,
+              max_pages: maxPages,
+              use_sitemap: useSitemap,
+              download_attachments: dlAttachments,
+            });
+          } catch (innerErr) {
+            if (targetUrls.length === 1) throw innerErr;
+          }
+        }
+        if (typeof loadKb === "function") await loadKb();
+      } catch (err) {
+        if ($("#kb-msg")) $("#kb-msg").textContent = err.message;
+      } finally {
+        newBtn.disabled = false;
+      }
+    });
+
+    refreshAllowedCrawlDomains();
+  }
+
   function initConnectorsModule() {
     ensureSheetsTabInKbView();
+    ensureDeepCrawlControlsInKbView();
     patchKbTabSwitcher();
+    patchLoadKbForDomainDropdown();
 
-    // อัปเดตการแสดงผลแท็บทุกครั้งที่กดเปิดเมนู Knowledge หรือ Settings
     $("#open-kb")?.addEventListener("click", () => {
       setTimeout(() => {
         ensureSheetsTabInKbView();
+        ensureDeepCrawlControlsInKbView();
         patchKbTabSwitcher();
+        patchLoadKbForDomainDropdown();
         const tabBtn = $("#tab-btn-sheets");
         if (tabBtn) tabBtn.hidden = !canManageKbUser();
-        if (canManageKbUser()) loadSheetsSources();
+        if (canManageKbUser()) {
+          loadSheetsSources();
+          refreshAllowedCrawlDomains();
+        }
       }, 60);
     });
 

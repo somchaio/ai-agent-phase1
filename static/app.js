@@ -408,10 +408,23 @@ function buildInteractiveChartSvg(spec, activeType) {
   const colors = ["#2563eb", "#16a34a", "#ea580c", "#7c3aed", "#dc2626", "#0891b2", "#ca8a04", "#db2777"];
   const maxVal = Math.max(...values.slice(0, n), 1);
   const total = values.slice(0, n).reduce((a, b) => a + Math.max(0, b), 0);
+  const denom = total || 1;
 
-  // 1) กราฟโดนัท/วงกลม พร้อมยอด "รวมทั้งหมด" ตรงกลางเหมือนต้นฉบับ
+  const makeTipAttrs = (idx, col) => {
+    const val = values[idx];
+    const pct = ((Math.max(0, val) / denom) * 100).toFixed(1);
+    return (
+      `class="svg-hover-item" data-tip-idx="${idx}" ` +
+      `data-tip-label="${escapeHtml(labels[idx])}" ` +
+      `data-tip-val="${escapeHtml(val.toLocaleString())}" ` +
+      `data-tip-pct="${pct}" ` +
+      `data-tip-color="${col}" ` +
+      `style="cursor:pointer;transition:opacity 0.15s ease,filter 0.15s ease"`
+    );
+  };
+
+  // 1) กราฟโดนัท/วงกลม พร้อมยอด "รวมทั้งหมด" ตรงกลาง + Tooltip บนชิ้นโดนัทและรายการด้านขวา
   if (activeType === "pie") {
-    const denom = total || 1;
     let acc = 0;
     const slices = [];
     const legends = [];
@@ -421,11 +434,12 @@ function buildInteractiveChartSvg(spec, activeType) {
       const val = Math.max(0, values[i]);
       const frac = val / denom;
       const col = colors[i % colors.length];
+      const tipAttrs = makeTipAttrs(i, col);
 
       if (frac >= 0.9999) {
         slices.push(
-          `<circle cx="${cx}" cy="${cy}" r="${rOut}" fill="${col}" />` +
-          `<circle cx="${cx}" cy="${cy}" r="${rIn}" fill="#ffffff" />`
+          `<g ${tipAttrs}><circle cx="${cx}" cy="${cy}" r="${rOut}" fill="${col}" />` +
+          `<circle cx="${cx}" cy="${cy}" r="${rIn}" fill="#ffffff" /></g>`
         );
       } else if (frac > 0) {
         const a0 = acc * 2 * Math.PI - Math.PI / 2;
@@ -437,26 +451,26 @@ function buildInteractiveChartSvg(spec, activeType) {
         const x4 = cx + rIn * Math.cos(a0), y4 = cy + rIn * Math.sin(a0);
         const large = frac > 0.5 ? 1 : 0;
         slices.push(
-          `<path d="M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rOut} ${rOut} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} ` +
+          `<path ${tipAttrs} d="M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rOut} ${rOut} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} ` +
           `L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${rIn} ${rIn} 0 ${large} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z" ` +
           `fill="${col}" stroke="#ffffff" stroke-width="2" />`
         );
       }
       legends.push(
-        `<div style="font-size:13px;display:flex;align-items:center;gap:8px">` +
+        `<div ${tipAttrs} style="font-size:13px;display:flex;align-items:center;gap:8px;cursor:pointer;padding:2px 6px;border-radius:6px">` +
         `<span style="width:11px;height:11px;border-radius:3px;background:${col};display:inline-block;flex-shrink:0"></span>` +
         `<span>${escapeHtml(labels[i])} — <strong>${val.toLocaleString()}</strong> (${(frac * 100).toFixed(1)}%)</span></div>`
       );
     }
 
     return `
-      <div style="display:flex;align-items:center;justify-content:center;gap:28px;flex-wrap:wrap;padding:8px 4px">
-        <svg width="210" height="210" viewBox="0 0 210 210">
+      <div class="pie-stage-wrap" style="display:flex;align-items:center;justify-content:center;gap:28px;flex-wrap:wrap;padding:8px 4px">
+        <svg width="210" height="210" viewBox="0 0 210 210" style="flex-shrink:0">
           ${slices.join("")}
-          <text x="${cx}" y="${cy - 6}" text-anchor="middle" font-size="11.5" fill="#64748b">รวมทั้งหมด</text>
-          <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0f172a">${total.toLocaleString()}</text>
+          <text x="${cx}" y="${cy - 6}" text-anchor="middle" font-size="11.5" fill="#64748b" style="pointer-events:none">รวมทั้งหมด</text>
+          <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0f172a" style="pointer-events:none">${total.toLocaleString()}</text>
         </svg>
-        <div style="display:flex;flex-direction:column;gap:7px">${legends.join("")}</div>
+        <div style="display:flex;flex-direction:column;gap:4px">${legends.join("")}</div>
       </div>
     `;
   }
@@ -470,13 +484,17 @@ function buildInteractiveChartSvg(spec, activeType) {
       const y = 10 + i * rowH;
       const w = Math.max(3, Math.round((Math.max(0, values[i]) / maxVal) * 260));
       const col = colors[i % colors.length];
+      const tipAttrs = makeTipAttrs(i, col);
       bars.push(
-        `<text x="140" y="${y + 16}" text-anchor="end" font-size="12.5" fill="#334155">${escapeHtml(labels[i].slice(0, 20))}</text>` +
+        `<g ${tipAttrs}>` +
+        `<rect x="4" y="${y}" width="490" height="${rowH - 4}" rx="6" fill="transparent" />` +
+        `<text x="140" y="${y + 16}" text-anchor="end" font-size="12.5" fill="#334155">${escapeHtml(labels[i].slice(0, 20))}${labels[i].length > 20 ? "…" : ""}</text>` +
         `<rect x="150" y="${y + 3}" width="${w}" height="20" rx="5" fill="${col}" />` +
-        `<text x="${158 + w}" y="${y + 17}" font-size="12.5" font-weight="600" fill="#0f172a">${values[i].toLocaleString()}</text>`
+        `<text x="${158 + w}" y="${y + 17}" font-size="12.5" font-weight="600" fill="#0f172a">${values[i].toLocaleString()}</text>` +
+        `</g>`
       );
     }
-    return `<svg width="100%" viewBox="0 0 500 ${h}">${bars.join("")}</svg>`;
+    return `<svg width="100%" viewBox="0 0 500 ${h}" style="max-width:640px">${bars.join("")}</svg>`;
   }
 
   // 3) กราฟแท่งแนวตั้ง (bar) และกราฟเส้น (line)
@@ -491,26 +509,74 @@ function buildInteractiveChartSvg(spec, activeType) {
     const bh = Math.max(3, Math.round((Math.max(0, values[i]) / maxVal) * 140));
     const by = baseY - bh;
     const col = colors[i % colors.length];
+    const tipAttrs = makeTipAttrs(i, col);
+
     if (activeType === "line") {
-      pts.push({ cx, by });
+      pts.push({ cx, by, i, tipAttrs });
     } else {
-      elems.push(`<rect x="${cx - 20}" y="${by}" width="40" height="${bh}" rx="5" fill="${col}" />`);
+      elems.push(
+        `<g ${tipAttrs}>` +
+        `<rect x="${cx - 28}" y="20" width="56" height="${baseY - 16}" fill="transparent" />` +
+        `<rect x="${cx - 20}" y="${by}" width="40" height="${bh}" rx="5" fill="${col}" />` +
+        `</g>`
+      );
     }
-    elems.push(`<text x="${cx}" y="${by - 7}" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a">${values[i].toLocaleString()}</text>`);
-    elems.push(`<text x="${cx}" y="${baseY + 20}" text-anchor="middle" font-size="11.5" fill="#475569">${escapeHtml(labels[i].slice(0, 12))}</text>`);
+    elems.push(`<text x="${cx}" y="${by - 7}" text-anchor="middle" font-size="12" font-weight="600" fill="#0f172a" style="pointer-events:none">${values[i].toLocaleString()}</text>`);
+    elems.push(`<text x="${cx}" y="${baseY + 20}" text-anchor="middle" font-size="11.5" fill="#475569" style="pointer-events:none">${escapeHtml(labels[i].slice(0, 12))}${labels[i].length > 12 ? "…" : ""}</text>`);
   }
 
   if (activeType === "line" && pts.length) {
     const polyPts = pts.map((p) => `${p.cx},${p.by}`).join(" ");
-    elems.unshift(`<polyline fill="none" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${polyPts}" />`);
+    elems.unshift(`<polyline fill="none" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="${polyPts}" style="pointer-events:none" />`);
     for (const p of pts) {
-      elems.push(`<circle cx="${p.cx}" cy="${p.by}" r="4.5" fill="#ffffff" stroke="#1d4ed8" stroke-width="2.5" />`);
+      elems.push(
+        `<g ${p.tipAttrs}>` +
+        `<circle cx="${p.cx}" cy="${p.by}" r="14" fill="transparent" />` +
+        `<circle cx="${p.cx}" cy="${p.by}" r="5" fill="#ffffff" stroke="#1d4ed8" stroke-width="2.8" />` +
+        `</g>`
+      );
     }
   }
   return `<div style="overflow-x:auto"><svg width="100%" viewBox="0 0 ${w} ${h}">${elems.join("")}</svg></div>`;
 }
 
-function buildInteractiveChartCardHtml(spec) {
+
+function isChronologicalOrOrderedTable(firstHeader, firstColValues) {
+  const h = String(firstHeader || "").replace(/[*_`~]/g, "").trim().toLowerCase();
+  if (/^(ลำดับ|ข้อ|ครั้งที่|วันที่|เดือน|ปี|ไตรมาส|สัปดาห์|ช่วงเวลา|date|month|year|quarter|week|time|no\.?|seq|id|case_id|รหัส)/i.test(h)) {
+    return true;
+  }
+  const monthOrDateRe =
+    /^(?:\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|q[1-4]\b|(?:25|19|20)\d{2}$|ม\.?ค\.?|ก\.?พ\.?|มี\.?ค\.?|เม\.?ย\.?|พ\.?ค\.?|มิ\.?ย\.?|ก\.?ค\.?|ส\.?ค\.?|ก\.?ย\.?|ต\.?ค\.?|พ\.?ย\.?|ธ\.?ค\.?|มกรา|กุมภา|มีนา|เมษา|พฤษภา|มิถุนา|กรกฎา|สิงหา|กันยา|ตุลา|พฤศจิกา|ธันวา|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+  const nonEmpty = (firstColValues || []).map((v) => String(v || "").replace(/[*_`~]/g, "").trim()).filter(Boolean);
+  if (!nonEmpty.length) return false;
+  const matchCnt = nonEmpty.filter((v) => monthOrDateRe.test(v)).length;
+  return matchCnt >= Math.ceil(nonEmpty.length * 0.6);
+}
+
+function sortChartSpecDescendingIfNeeded(spec) {
+  if (!spec || !Array.isArray(spec.labels) || !Array.isArray(spec.values)) return spec;
+  const n = Math.min(spec.labels.length, spec.values.length);
+  if (n < 2) return spec;
+  const initType = String(spec.type || "").toLowerCase();
+  // กราฟเส้นหรือแกนเวลา (เดือน/ปี/วันที่) คงลำดับตามเวลาไว้ ไม่สลับ
+  if (initType === "line" || isChronologicalOrOrderedTable(spec.title || "", spec.labels.slice(0, n))) {
+    return spec;
+  }
+  const pairs = [];
+  for (let i = 0; i < n; i++) {
+    pairs.push({ label: spec.labels[i], value: Number(spec.values[i]) || 0 });
+  }
+  pairs.sort((a, b) => b.value - a.value);
+  return {
+    ...spec,
+    labels: pairs.map((p) => p.label),
+    values: pairs.map((p) => p.value),
+  };
+}
+
+function buildInteractiveChartCardHtml(rawSpec) {
+  const spec = sortChartSpecDescendingIfNeeded(rawSpec);
   const initType = ["bar", "hbar", "line", "pie"].includes(String(spec.type || "").toLowerCase())
     ? String(spec.type).toLowerCase()
     : "bar";
@@ -546,7 +612,7 @@ function buildInteractiveChartCardHtml(spec) {
 function renderSvgChartFromJson(rawJson) {
   try {
     const spec = JSON.parse(rawJson.trim());
-    if (!Array.isArray(spec.labels) || !spec.labels.length || !Array.isArray(spec.values) || !spec.values.length) {
+    if (!Array.isArray(spec.labels) || !spec.labels.length || !Array.isArray(spec.values) || !Array.isArray(spec.values) || !spec.values.length) {
       return "";
     }
     return buildInteractiveChartCardHtml(spec);
@@ -578,7 +644,7 @@ function extractChartSpecFromTable(rawHeaders, rawBodyRows) {
   const values = [];
   for (const r of rawBodyRows) {
     const lbl = stripMd(r[0] ?? "");
-    if (!lbl || /^(รวม|รวมทั้งหมด|total|sum)$/i.test(lbl)) continue;
+    if (!lbl || /^(รวม|รวมทั้งหมด|รวมทั้งสิ้น|total|sum|grand\s*total)$/i.test(lbl)) continue;
     const numStr = stripMd(r[valIdx] ?? "").replace(/[,฿%$\s]/g, "");
     const num = Number(numStr);
     if (!Number.isNaN(num)) {
@@ -586,18 +652,22 @@ function extractChartSpecFromTable(rawHeaders, rawBodyRows) {
       values.push(num);
     }
   }
-  if (labels.length < 2 || labels.length > 25) return null;
+  if (labels.length < 2 || labels.length > 30) return null;
 
   const colTitle = stripMd(rawHeaders[0]) || "รายการ";
   const valTitle = stripMd(rawHeaders[valIdx]) || "จำนวน";
-  return {
-    type: labels.length <= 5 ? "pie" : "bar",
+  const isTime = isChronologicalOrOrderedTable(colTitle, labels);
+  const defaultType = isTime ? "bar" : labels.length <= 5 ? "pie" : labels.length >= 8 ? "hbar" : "bar";
+
+  return sortChartSpecDescendingIfNeeded({
+    type: defaultType,
     title: `สัดส่วน ${colTitle} (${valTitle})`,
     series: valTitle,
     labels,
     values,
-  };
+  });
 }
+
 
 function formatInlineMarkdown(escapedText) {
   return escapedText
@@ -658,6 +728,47 @@ function renderSafeMarkdown(rawText) {
       while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
         rawBodyRows.push(splitRaw(lines[i]));
         i++;
+      }
+
+      // เรียงแถวตารางสรุปตัวเลขจากมากไปหาน้อยอัตโนมัติ (ยกเว้นตารางเวลา/รหัสลำดับ และคงแถว "รวม" ไว้ท้ายสุด)
+      if (rawHeaders.length >= 2 && rawBodyRows.length >= 2) {
+        const stripMd = (s) => String(s || "").replace(/[*_`~]/g, "").trim();
+        const firstVals = rawBodyRows.map((r) => stripMd(r[0] ?? ""));
+        if (!isChronologicalOrOrderedTable(rawHeaders[0], firstVals)) {
+          let sortCol = -1;
+          for (let c = 1; c < rawHeaders.length; c++) {
+            let numCnt = 0;
+            for (const r of rawBodyRows) {
+              const cl = stripMd(r[c] ?? "").replace(/[,฿%$\s]/g, "");
+              if (cl !== "" && !Number.isNaN(Number(cl)) && !/\d{4}-\d{2}-\d{2}/.test(cl)) numCnt++;
+            }
+            if (numCnt >= Math.ceil(rawBodyRows.length * 0.7)) {
+              sortCol = c;
+              break;
+            }
+          }
+          if (sortCol !== -1) {
+            const totalRows = [];
+            const normalRows = [];
+            for (const r of rawBodyRows) {
+              if (/^(รวม|รวมทั้งหมด|รวมทั้งสิ้น|total|sum|grand\s*total)$/i.test(stripMd(r[0] ?? ""))) {
+                totalRows.push(r);
+              } else {
+                normalRows.push(r);
+              }
+            }
+            normalRows.sort((a, b) => {
+              const va = Number(stripMd(a[sortCol] ?? "").replace(/[,฿%$\s]/g, ""));
+              const vb = Number(stripMd(b[sortCol] ?? "").replace(/[,฿%$\s]/g, ""));
+              if (Number.isNaN(va) && Number.isNaN(vb)) return 0;
+              if (Number.isNaN(va)) return 1;
+              if (Number.isNaN(vb)) return -1;
+              return vb - va;
+            });
+            rawBodyRows.length = 0;
+            rawBodyRows.push(...normalRows, ...totalRows);
+          }
+        }
       }
 
       const headersHtml = rawHeaders.map((c) => `<th>${formatInlineMarkdown(escapeHtml(c))}</th>`).join("");
@@ -743,8 +854,89 @@ function renderSafeMarkdown(rawText) {
   return out.join("");
 }
 
+function ensureGlobalChartTooltipBound() {
+  if (document.body.dataset.chartTooltipBound) return;
+  document.body.dataset.chartTooltipBound = "1";
+
+  const tip = document.createElement("div");
+  tip.id = "svg-chart-floating-tooltip";
+  tip.hidden = true;
+  tip.style.cssText =
+    "position:fixed;z-index:9999;pointer-events:none;padding:8px 12px;border-radius:9px;" +
+    "background:rgba(15,23,42,0.94);color:#f8fafc;font-size:12.5px;line-height:1.45;" +
+    "box-shadow:0 8px 20px rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.14);" +
+    "max-width:300px;backdrop-filter:blur(4px);transition:opacity 0.1s ease";
+  document.body.appendChild(tip);
+
+  let activeItem = null;
+
+  const clearHighlight = () => {
+    if (!activeItem) return;
+    const card = activeItem.closest(".interactive-chart-box");
+    if (card) {
+      card.querySelectorAll(".svg-hover-item").forEach((el) => {
+        el.style.opacity = "1";
+        el.style.filter = "none";
+        if (el.tagName === "DIV") el.style.background = "transparent";
+      });
+    }
+    activeItem = null;
+    tip.hidden = true;
+  };
+
+  const moveTooltip = (e) => {
+    const pad = 14;
+    const rect = tip.getBoundingClientRect();
+    let x = e.clientX + pad;
+    let y = e.clientY - rect.height - 10;
+    if (x + rect.width > window.innerWidth - 10) x = e.clientX - rect.width - pad;
+    if (y < 10) y = e.clientY + pad;
+    tip.style.left = `${Math.max(8, x)}px`;
+    tip.style.top = `${Math.max(8, y)}px`;
+  };
+
+  document.addEventListener("mousemove", (e) => {
+    const target = e.target?.closest?.(".svg-hover-item");
+    if (!target) {
+      if (activeItem) clearHighlight();
+      return;
+    }
+    if (target !== activeItem) {
+      clearHighlight();
+      activeItem = target;
+      const idx = target.dataset.tipIdx;
+      const lbl = target.dataset.tipLabel || "";
+      const val = target.dataset.tipVal || "0";
+      const pct = target.dataset.tipPct || "0.0";
+      const col = target.dataset.tipColor || "#3b82f6";
+
+      tip.innerHTML =
+        `<div style="display:flex;align-items:center;gap:7px;font-weight:700;margin-bottom:3px">` +
+        `<span style="width:10px;height:10px;border-radius:3px;background:${escapeHtml(col)};display:inline-block;flex-shrink:0"></span>` +
+        `<span style="word-break:break-word">${escapeHtml(lbl)}</span></div>` +
+        `<div style="padding-left:17px;color:#cbd5e1">จำนวน: <strong style="color:#ffffff">${escapeHtml(val)}</strong> <span style="color:#93c5fd">(${escapeHtml(pct)}%)</span></div>`;
+      tip.hidden = false;
+
+      // ไฮไลต์ชิ้นกราฟที่กำลังชี้และดรอปความสว่างชิ้นอื่นลงเล็กน้อยให้ดูโดดเด่น
+      const card = target.closest(".interactive-chart-box");
+      if (card) {
+        card.querySelectorAll(".svg-hover-item").forEach((el) => {
+          const same = el.dataset.tipIdx === idx;
+          el.style.opacity = same ? "1" : "0.42";
+          el.style.filter = same ? "brightness(1.08)" : "none";
+          if (el.tagName === "DIV" && same) el.style.background = "#f1f5f9";
+        });
+      }
+    }
+    moveTooltip(e);
+  });
+
+  document.addEventListener("scroll", clearHighlight, true);
+}
+
 function bindInteractiveCharts(container) {
   if (!container) return;
+  ensureGlobalChartTooltipBound();
 
   // 1) ผูกปุ่มสลับโหมดกราฟ (แท่ง / แนวนอน / เส้น / วงกลม)
   $$(".interactive-chart-box", container).forEach((box) => {
@@ -2299,30 +2491,60 @@ function renderBlockedTable() {
   const tbody = $("#kb-rows-blocked");
   if (!tbody) return;
   tbody.replaceChildren();
+
+  // ปรับหัวคอลัมน์ขวาสุดของตารางนี้ให้กว้างพอและจัดกึ่งกลางสวยงาม
+  const actTh = document.querySelector(".kb-table-blocked th.col-act");
+  if (actTh) {
+    actTh.style.width = "150px";
+    actTh.style.minWidth = "150px";
+    actTh.style.textAlign = "center";
+    actTh.style.whiteSpace = "nowrap";
+  }
+
+  const dlSvgIcon = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+
   for (const b of kbBlockedCache) {
     const tr = document.createElement("tr");
     const tdSrc = document.createElement("td");
+    tdSrc.style.wordBreak = "break-all";
     tdSrc.innerHTML = `<a href="${escapeHtml(b.source_page || "#")}" target="_blank" rel="noopener noreferrer">${escapeHtml(b.source_page || "-")}</a>`;
 
     const tdPdf = document.createElement("td");
     tdPdf.className = "meta";
+    tdPdf.style.wordBreak = "break-all";
     tdPdf.textContent = b.blocked_url || b.download_url || "-";
 
     const tdAct = document.createElement("td");
+    tdAct.style.textAlign = "center";
+    tdAct.style.verticalAlign = "middle";
+    tdAct.style.whiteSpace = "nowrap";
+    tdAct.style.width = "150px";
+
     const a = document.createElement("a");
     a.href = b.download_url || b.blocked_url || "#";
     a.target = "_blank";
     a.rel = "noopener noreferrer";
-    a.className = "btn-secondary";
-    a.style.textDecoration = "none";
-    a.style.fontSize = "12px";
-    a.textContent = "⬇ ดาวน์โหลด PDF";
+    a.style.cssText =
+      "display:inline-flex;align-items:center;justify-content:center;gap:6px;" +
+      "padding:6px 12px;border-radius:8px;font-size:12.5px;font-weight:600;" +
+      "white-space:nowrap;text-decoration:none;color:#1d4ed8;background:#eff6ff;" +
+      "border:1px solid #bfdbfe;transition:all 0.15s ease;box-shadow:0 1px 2px rgba(0,0,0,0.04)";
+    a.innerHTML = `${dlSvgIcon}<span>ดาวน์โหลด PDF</span>`;
+    a.addEventListener("mouseenter", () => {
+      a.style.background = "#dbeafe";
+      a.style.borderColor = "#93c5fd";
+    });
+    a.addEventListener("mouseleave", () => {
+      a.style.background = "#eff6ff";
+      a.style.borderColor = "#bfdbfe";
+    });
     tdAct.appendChild(a);
 
     tr.append(tdSrc, tdPdf, tdAct);
     tbody.appendChild(tr);
   }
 }
+
 
 async function openInspectDocumentModal(docId) {
   let modal = $("#modal-kb-inspect");

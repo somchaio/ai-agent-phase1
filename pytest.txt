@@ -1,3 +1,122 @@
-........................................................................ [ 55%]
-..........................................................               [100%]
-130 passed in 16.65s
+........................................................................ [ 54%]
+...................F.......................................              [100%]
+=================================== FAILURES ===================================
+___________ test_deep_crawl_sitemap_attachments_and_incremental_sync ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-nahm/pytest-21/test_deep_crawl_sitemap_attach0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70db36a36300>
+
+    def test_deep_crawl_sitemap_attachments_and_incremental_sync(tmp_path, monkeypatch):
+        monkeypatch.setenv("APP_DB", str(tmp_path / "app.sqlite"))
+        monkeypatch.setenv("TABLES_DB", str(tmp_path / "tables.sqlite"))
+        monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+        monkeypatch.setenv("KB_CHROMA_DIR", str(tmp_path / "chroma"))
+        init_db()
+    
+        kb = KnowledgeBase()
+        emb = DummyEmbeddings()
+        monkeypatch.setattr(kb, "_embedder", lambda: emb)
+        kb.set_crawl_domains(["agency.example.go.th"])
+    
+        docx_bytes = _make_sample_docx_bytes("รายละเอียดคุณลักษณะเฉพาะ TOR โครงการระบบคลาวด์ภาครัฐ")
+        state_version = {"v": 1}
+    
+        robots_txt = """
+    User-agent: *
+    Allow: /announce
+    Allow: /downloads/
+    Disallow: /private/
+    Sitemap: https://agency.example.go.th/sitemap.xml
+    """
+    
+        sitemap_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+          <url><loc>https://agency.example.go.th/announce/2569/tor-cloud</loc></url>
+          <url><loc>https://agency.example.go.th/private/secret</loc></url>
+        </urlset>
+        """
+    
+        def handler(request: httpx.Request) -> httpx.Response:
+            p = request.url.path
+            if p == "/robots.txt":
+                return httpx.Response(200, text=robots_txt)
+            if p == "/sitemap.xml":
+                return httpx.Response(200, text=sitemap_xml, headers={"content-type": "application/xml"})
+            if p == "/announce":
+                return httpx.Response(
+                    200,
+                    text="<html><body><h1>สารบัญประกาศ</h1></body></html>",
+                    headers={"content-type": "text/html; charset=utf-8"},
+                )
+            if p == "/announce/2569/tor-cloud":
+                cur_etag = f'"v{state_version["v"]}"'
+                if request.headers.get("if-none-match") == cur_etag:
+                    return httpx.Response(304, headers={"ETag": cur_etag})
+                body_html = f"""
+                <html><head><title>ประกาศร่าง TOR ครั้งที่ {state_version['v']}</title></head>
+                <body><main>
+                  <p>ขอเชิญร่วมวิจารณ์ร่างขอบเขตของงาน รุ่นที่ {state_version['v']}</p>
+                  <table>
+                    <tr><th>รายการ</th><th>วงเงิน</th></tr>
+                    <tr><td>ระบบคลาวด์กลาง</td><td>{state_version['v']}000000</td></tr>
+                  </table>
+                  <a href="/downloads/tor_spec.docx">ดาวน์โหลดไฟล์แนบ TOR</a>
+                </main></body></html>
+                """
+                return httpx.Response(
+                    200,
+                    text=body_html,
+                    headers={"content-type": "text/html; charset=utf-8", "ETag": cur_etag},
+                )
+            if p == "/downloads/tor_spec.docx":
+                if request.headers.get("if-none-match") == '"att-v1"':
+                    return httpx.Response(304, headers={"ETag": '"att-v1"'})
+                return httpx.Response(
+                    200,
+                    content=docx_bytes,
+                    headers={
+                        "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "ETag": '"att-v1"',
+                    },
+                )
+            return httpx.Response(404)
+    
+        # รอบที่ 1: ดึงครั้งแรก -> ต้องเจอหน้าประกาศจาก Sitemap + ดาวน์โหลดไฟล์แนบ .docx สำเร็จ (รวม 2 เอกสาร)
+        c1 = httpx.Client(transport=httpx.MockTransport(handler))
+        sum1 = kb.run_crawl(
+            owner_id=None,
+            base_url="https://agency.example.go.th",
+            seed_paths=("/announce",),
+            use_sitemap=True,
+            download_attachments=True,
+            client=c1,
+            resolver=lambda h: ["1.1.1.1"],
+            delay_seconds=0,
+        )
+        kb.drain()
+    
+        assert sum1["discovered_from_feeds"] == 1
+        assert sum1["attachments_ingested"] == 1
+        assert sum1["added"] == 2
+    
+        docs = kb.list_documents()
+        assert len(docs) == 2
+        assert all(d["status"] == "ready" for d in docs)
+        # ไฟล์แนบต้องผูก source_url กลับไปยังหน้าประกาศต้นทาง
+        att_doc = next(d for d in docs if d["filename"].endswith(".docx"))
+        assert att_doc["source_url"] == "https://agency.example.go.th/announce/2569/tor-cloud"
+    
+        reg_page = get_crawl_registry_entry("https://agency.example.go.th/announce/2569/tor-cloud")
+>       assert reg_page is not None and reg_page["etag"] == '"v1"'
+E       assert (None is not None)
+
+tests/test_round2_deep_crawler.py:136: AssertionError
+----------------------------- Captured stderr call -----------------------------
+{"ts": "2026-12-01T14:18:20+0700", "level": "INFO", "event": "kb_ingested", "doc": "fc7a70a621c4417eaff7b5abd02f81f3", "chunks": 1, "ocr_pages": 0, "ocr_ms": 1, "embed_ms": 221, "ms": 238}
+{"ts": "2026-12-01T14:18:20+0700", "level": "INFO", "event": "kb_ingested", "doc": "c18e98e5a47144e6be06139e127a79ca", "chunks": 1, "ocr_pages": 0, "ocr_ms": 14, "embed_ms": 21, "ms": 44}
+------------------------------ Captured log call -------------------------------
+INFO     agent-api:knowledge.py:1109 kb_ingested
+INFO     agent-api:knowledge.py:1109 kb_ingested
+=========================== short test summary info ============================
+FAILED tests/test_round2_deep_crawler.py::test_deep_crawl_sitemap_attachments_and_incremental_sync
+1 failed, 130 passed in 16.57s
