@@ -1120,7 +1120,7 @@
     modal.hidden = false;
   }
 
-  function ensureDarkModalThemeFix() {
+function ensureDarkModalThemeFix() {
     if (document.getElementById("connectors-dark-modal-fix")) return;
     const st = document.createElement("style");
     st.id = "connectors-dark-modal-fix";
@@ -1157,8 +1157,64 @@
       .modal-dialog textarea::placeholder {
         color: #94a3b8 !important;
       }
+
+      /* ขยายขนาดหน้าต่างตรวจสอบข้อมูลเอกสาร/เว็บ (🔍 ตรวจ) ขึ้นอีก +50% */
+      #modal-inspect .modal-dialog,
+      #inspect-modal .modal-dialog,
+      #kb-inspect-modal .modal-dialog,
+      .modal-dialog.inspect-modal-wide {
+        width: min(780px, 94vw) !important;
+        max-width: 780px !important;
+        max-height: 90vh !important;
+      }
     `;
     document.head.appendChild(st);
+
+    const widenInspectDialog = (dlg) => {
+      if (!dlg) return;
+      const headTxt = (dlg.querySelector(".modal-head")?.textContent || "").trim();
+      const fullTxt = dlg.textContent || "";
+      const isInspect =
+        dlg.id === "modal-inspect" ||
+        Boolean(dlg.closest("#modal-inspect, #inspect-modal, #kb-inspect-modal")) ||
+        headTxt.startsWith("🔍") ||
+        fullTxt.includes("จำนวนชิ้นข้อความ:") ||
+        fullTxt.includes("เปิดดูไฟล์ต้นฉบับ");
+      if (!isInspect) return;
+
+      if (!dlg.classList.contains("inspect-modal-wide")) {
+        dlg.classList.add("inspect-modal-wide");
+      }
+      dlg.querySelectorAll("div, section").forEach((el) => {
+        if (el.dataset.scrollExpanded === "1") return;
+        const cs = window.getComputedStyle(el);
+        if (cs.overflowY === "auto" || cs.overflowY === "scroll") {
+          el.dataset.scrollExpanded = "1";
+          el.style.setProperty("max-height", "68vh", "important");
+        }
+      });
+    };
+
+    const scanAllDialogs = () => {
+      document.querySelectorAll(".modal-dialog").forEach(widenInspectDialog);
+    };
+
+    scanAllDialogs();
+    if (document.body) {
+      const obs = new MutationObserver(scanAllDialogs);
+      obs.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["hidden", "class"],
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ensureDarkModalThemeFix);
+  } else {
+    ensureDarkModalThemeFix();
   }
 
   async function openExtDbDictionaryModal(src) {
