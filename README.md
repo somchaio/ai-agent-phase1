@@ -46,7 +46,7 @@
 <a id="sec-1-2"></a>
 ### 1.2 ซอฟต์แวร์ระบบปฏิบัติการที่รองรับ Docker (Multi-Platform)
 * **Linux Server (แนะนำสูงสุดสำหรับ Production):** Ubuntu Server 22.04 LTS / 24.04 LTS หรือ Debian 12 (64-bit) พร้อม Docker Engine 24.0+ และ Docker Compose v2
-* **Mac (ARM):** (ยังไม่ได้ทดสอบ)
+* **Mac M-series (ARM64):** 
 * **Windows 10 / 11 (64-bit):** รุ่น Pro / Enterprise / Home (Build 19045+) ที่เปิดใช้งาน WSL 2 และ Virtualization ใน BIOS พร้อมติดตั้ง Docker Desktop 4.25+
 * **เว็บเบราว์เซอร์ที่รองรับ:** Google Chrome, Microsoft Edge, Firefox หรือ Safari เวอร์ชันปัจจุบัน
 
