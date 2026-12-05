@@ -1644,7 +1644,112 @@ function ensureDarkModalThemeFix() {
     });
   }
 
+// ---------------------------------------------------------------
+  // ซ่อน URL และปิดลิงก์ตรงของ Google Sheet สำหรับบัญชี User ทั่วไป
+  // (ส่วน Admin / Knowledge Editor และลิงก์เว็บไซต์ทั่วไปยังเปิดได้ตามเดิม)
+  // ---------------------------------------------------------------
+  const GSHEET_URL_TEST_RE = /https?:\/\/docs\.google\.com\/spreadsheets\//i;
+  const GSHEET_URL_REPLACE_RE = /https?:\/\/docs\.google\.com\/spreadsheets\/[^\s"'<>|·)]*/gi;
+
+  function isRestrictedKbViewer() {
+    if (typeof canManageKbUser === "function") {
+      return !canManageKbUser();
+    }
+    const u = window.currentUser || {};
+    const role = String(u.role || "").toLowerCase();
+    if (u.is_admin || role === "admin" || role === "editor" || role === "knowledge_editor") {
+      return false;
+    }
+    return true;
+  }
+
+  function disableLinkElement(linkEl, fallbackText = null) {
+    const span = document.createElement("span");
+    if (linkEl.className) span.className = linkEl.className;
+    span.textContent = fallbackText !== null ? fallbackText : linkEl.textContent;
+    span.style.textDecoration = "none";
+    span.style.cursor = "default";
+    span.style.color = "inherit";
+    linkEl.replaceWith(span);
+  }
+
+  function maskGoogleSheetLinksForGeneralUser() {
+    if (!isRestrictedKbViewer()) return;
+
+    // 1. ตรวจสอบทุกแถวในตารางคลังความรู้ (หากแถวใดมีลิงก์หรือข้อความจาก Google Sheets)
+    document.querySelectorAll("td").forEach((cell) => {
+      const hasSheetHref = Array.from(cell.querySelectorAll("a[href]")).some((a) =>
+        GSHEET_URL_TEST_RE.test(a.getAttribute("href") || "")
+      );
+      const hasSheetText = GSHEET_URL_TEST_RE.test(cell.textContent || "");
+      if (!hasSheetHref && !hasSheetText) return;
+
+      // 1.1 ปิดการคลิกลิงก์บนชื่อไฟล์ของรายการ Google Sheet นั้นทันที
+      cell.querySelectorAll("a").forEach((a) => {
+        const rawTxt = (a.textContent || "").trim();
+        if (GSHEET_URL_TEST_RE.test(rawTxt)) {
+          disableLinkElement(a, "Link ข้อมูลจาก Google Sheet");
+        } else {
+          disableLinkElement(a);
+        }
+      });
+
+      // 1.2 เปลี่ยนข้อความ URL ของ Google Sheet ด้านล่างให้เป็น "Link ข้อมูลจาก Google Sheet"
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, null);
+      const textNodes = [];
+      let curNode;
+      while ((curNode = walker.nextNode())) {
+        if (GSHEET_URL_TEST_RE.test(curNode.nodeValue || "")) {
+          textNodes.push(curNode);
+        }
+      }
+      for (const tn of textNodes) {
+        const trimmed = (tn.nodeValue || "").trim();
+        if (GSHEET_URL_TEST_RE.test(trimmed) && trimmed.startsWith("http")) {
+          tn.nodeValue = "Link ข้อมูลจาก Google Sheet";
+        } else {
+          tn.nodeValue = (tn.nodeValue || "").replace(
+            GSHEET_URL_REPLACE_RE,
+            "Link ข้อมูลจาก Google Sheet"
+          );
+        }
+      }
+
+      // ล้าง tooltip (title attribute) หากมี URL ของ Google Sheet ค้างอยู่
+      cell.querySelectorAll("[title]").forEach((el) => {
+        if (GSHEET_URL_TEST_RE.test(el.getAttribute("title") || "")) {
+          el.removeAttribute("title");
+        }
+      });
+      if (GSHEET_URL_TEST_RE.test(cell.getAttribute("title") || "")) {
+        cell.removeAttribute("title");
+      }
+    });
+
+    // 2. ป้องกันลิงก์ Google Sheet ที่อาจปรากฏนอกตาราง (เช่น ป้ายอ้างอิงในหน้าแชทของ User ทั่วไป)
+    document.querySelectorAll('a[href*="docs.google.com/spreadsheets"]').forEach((a) => {
+      const rawTxt = (a.textContent || "").trim();
+      if (GSHEET_URL_TEST_RE.test(rawTxt)) {
+        disableLinkElement(a, "Link ข้อมูลจาก Google Sheet");
+      } else {
+        disableLinkElement(a);
+      }
+    });
+  }
+
+  function setupGoogleSheetLinkPrivacyForUser() {
+    maskGoogleSheetLinksForGeneralUser();
+    if (document.body && !document.body.dataset.gsheetPrivacyObserved) {
+      document.body.dataset.gsheetPrivacyObserved = "1";
+      const obs = new MutationObserver(() => {
+        maskGoogleSheetLinksForGeneralUser();
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
   function initConnectorsModule() {
+    setupGoogleSheetLinkPrivacyForUser();
     ensureSheetsTabInKbView();
     ensureDeepCrawlControlsInKbView();
     patchKbTabSwitcher();

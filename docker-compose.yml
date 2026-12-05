@@ -18,8 +18,8 @@ services:
       - OPENTHAI_OCR_THREADS=2
 
       # ---- เลือก provider เริ่มต้น (override ได้ด้วย --llm / --embedding) ----
-      # LLM_PROVIDER=groq              # groq | gemini | matcha
-      - LLM_PROVIDER=matcha              # groq | gemini | matcha
+      - LLM_PROVIDER=groq              # groq | gemini | matcha
+      # - LLM_PROVIDER=matcha              # groq | gemini | matcha
       - EMBEDDING_PROVIDER=huggingface # huggingface | gemini | matcha
       - TEMPERATURE=0.1
 
