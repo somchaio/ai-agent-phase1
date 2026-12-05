@@ -6,6 +6,8 @@ services:
     image: somchaio/ai-agent:latest
     container_name: ai-agent
     restart: always
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       # ผูกเฉพาะ Loopback เพื่อให้เข้าผ่าน Nginx HTTPS เท่านั้น
       # (หากไม่ใช้ Nginx และต้องการเปิดเข้าตรงผ่าน http://<SERVER_IP>:8000 ให้แก้เป็น "8000:8000")
@@ -125,5 +127,3 @@ services:
 volumes:
   ai_agent_data:
   hf_model_cache:
-extra_hosts:
-      - "host.docker.internal:host-gateway"
