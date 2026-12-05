@@ -9,7 +9,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
-
 # Databases, Vector Store, Uploads & Avatars
 data/
 *.sqlite

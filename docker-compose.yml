@@ -2,8 +2,8 @@ name: ai-agent-production
 
 services:
   ai-agent:
+    # หรือดึงตรงจาก Docker Hub: image: somchaio/ai-agent:v1.x.x
     image: somchaio/ai-agent:latest
-    # หรือดึงตรงจาก Docker Hub: image: <DOCKERHUB_USER>/ai-agent:v1.0.0
     container_name: ai-agent
     restart: always
     ports:
